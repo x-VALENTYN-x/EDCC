@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>ED - Command Center</title>
+  <link rel="stylesheet" href="css/style.css?v=28">
+  <link rel="stylesheet" href="css/header_bars.css?v=25">
+</head>
+<body>
+  <!-- BAR 1: GLOBAL TOPBAR (BRAND + LIVE/OFFLINE TOGGLE + CMDR STATS + SYSTEM CONTROLS) -->
+  <header class="global-topbar">
+    <div class="topbar-left">
+      <div class="header-brand-row">
+        <div class="header-title">COMMAND CENTER</div>
+        <button id="cockpitLinkToggleBtn" type="button" class="link-toggle-btn offline" onclick="toggleCockpitConnection()" title="Telemetry offline — click to connect">
+          <span id="cockpitStatusDot" class="link-dot">●</span>
+          <span id="cloudStatus">OFFLINE</span>
+        </button>
+      </div>
+
+      <div class="header-nav-divider"></div>
+
+      <div id="dashboardCmdrInfo" class="header-cmdr-bar">
+        CMDR UNKNOWN <span class="cmdr-sep">|</span> <span style="color:#fff;">0 CR</span> <span class="cmdr-sep">|</span> MERITS: <span style="color:#fff;">0</span>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <button id="btnResetLayout" class="btn btn-outline btn-small" style="display:none;" onclick="resetDashboardLayout()" title="Reset current page to default layout">↺ RESET</button>
+      <button id="btnEditLayout" class="btn btn-outline btn-small" onclick="toggleDashboardEditMode()" title="Drag &amp; resize panels manually">EDIT LAYOUT</button>
+      <button id="btnPageWindows" type="button" class="btn btn-outline btn-small" onclick="if(typeof openActivePageWindowsModal === 'function') openActivePageWindowsModal()" title="Toggle visible panels on active page">⊞ WINDOWS</button>
+      <button id="btnUpdateAvailable" type="button" class="btn btn-small ed-update-topbar-btn" onclick="if(typeof openEdUpdaterModal === 'function') openEdUpdaterModal()" title="New Command Center update available">↑ UPDATE AVAILABLE</button>
+      <button id="btnSettings" class="btn btn-outline btn-small" onclick="openSettingsModal()" title="Themes, COVAS &amp; Comms Settings">⚙ SETTINGS</button>
+      <button id="btnNewWindow" type="button" class="btn btn-outline btn-small" onclick="toggleNewWindowPickerMenu(event)" title="Open any Command Center page in a separate window for another monitor">⧉ NEW WINDOW ▾</button>
+      <button id="btnCommandGuide" type="button" class="btn btn-outline btn-small" onclick="if(typeof openCommandGuideView === 'function') openCommandGuideView()" title="Open Command Center Guide &amp; Reference" style="padding:4px 9px; font-weight:bold;">?</button>
+      <button id="btnToggleFullscreen" class="btn btn-outline btn-small" onclick="toggleCommandCenterFullscreen()" title="Toggle Fullscreen (F11)" style="padding:4px 9px;">⛶</button>
+      <button id="btnCloseApp" class="btn btn-danger btn-small" onclick="closeCommandCenterApp()" title="Exit Command Center" style="padding:4px 10px;">⏻</button>
+    </div>
+  </header>
+
+  <!-- BAR 2: PRIMARY NAVIGATION -->
+  <div id="globalSubNavBar" class="global-subnav-bar">
+    <nav class="top-nav">
+      <a id="navDash" class="nav-item active" onclick="showView('dashboard', this)">DASHBOARD</a>
+      <a id="navExplorer" class="nav-item" onclick="showView('explorer', this)">EXPLORER</a>
+      <a id="navFleet" class="nav-item" onclick="showView('fleet', this)">FLEET</a>
+      <a id="navRoute" class="nav-item" onclick="showView('route', this)">GALAXY PLOTTER</a>
+      <a id="navCmdr" class="nav-item" onclick="showView('cmdr', this)">CMDR PROFILE</a>
+      <a id="navUtility" class="nav-item" onclick="showView('utility', this)">UTILITY</a>
+    </nav>
+  </div>
+
+  <!-- BAR 3: PAGE CONTEXT BAR (FLIGHT MODES / EXPLORER SUB-TABS / CONTEXT ACTIONS) -->
+  <div id="globalContextBar" class="global-context-bar is-empty">
+    <div id="subNavPageActions" class="subnav-page-actions"></div>
+  </div>
+
+  <div class="main-content" id="contentArea"></div>
+
+  <div id="holoScreen" class="holo-overlay" style="display: none;">
+    <div class="holo-window" id="holoWindow">
+      <div class="holo-header" style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--ed-orange); padding-bottom:10px; margin-bottom:15px;">
+        <h2 style="margin: 0; color: var(--ed-highlight); font-size: 16px; letter-spacing: 2px;" class="holo-title">ACTIVE VESSEL</h2>
+        <div class="holo-controls">
+          <button type="button" class="btn btn-danger btn-small" style="padding:4px 10px; font-weight:bold;" onclick="closeHoloScreen()">X</button>
+        </div>
+      </div>
+      <div class="holo-body" id="holoBody"></div>
+    </div>
+  </div>
+
+  <div id="edModalOverlay" class="holo-overlay" style="display: none; z-index: 4500; pointer-events: auto;">
+    <div id="edModalBox" class="card" style="min-width: 300px; max-width: 500px; background: rgba(10,15,20,0.95); border: 2px solid var(--ed-orange); pointer-events: auto;">
+    </div>
+  </div>
+
+  <script>
+    let _lastSavedMonitorKey = '';
+
+    function openCurrentViewInNewWindow(explicitView = '', explicitMode = '') {
+      closeNewWindowPickerMenu();
+      const view = explicitView || window.currentActiveView || 'dashboard';
+      const mode = explicitMode || (view === 'explorer' ? (window.explorerMainMode || 'live') : '');
+      const params = new URLSearchParams();
+      params.set('view', view);
+      if (mode) params.set('mode', mode);
+      params.set('popout', '1');
+      const url = `${window.location.origin}/?${params.toString()}`;
+      const winName = `ED_CC_WIN_${view}_${mode || 'main'}_${Date.now()}`;
+      window.open(url, winName, 'width=1360,height=860,menubar=no,toolbar=no,location=no,status=no');
+    }
+    window.openCurrentViewInNewWindow = openCurrentViewInNewWindow;
+
+    function closeNewWindowPickerMenu() {
+      const menu = document.getElementById('edNewWindowPickerMenu');
+      if (menu) menu.style.display = 'none';
+    }
+    window.closeNewWindowPickerMenu = closeNewWindowPickerMenu;
+
+    function toggleNewWindowPickerMenu(ev) {
+      if (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      const btn = document.getElementById('btnNewWindow');
+      let menu = document.getElementById('edNewWindowPickerMenu');
+      if (menu && menu.style.display === 'flex') {
+        menu.style.display = 'none';
+        return;
+      }
+      if (!menu) {
+        menu = document.createElement('div');
+        menu.id = 'edNewWindowPickerMenu';
+        menu.style.cssText = 'position:fixed; z-index:4800; min-width:225px; display:none; flex-direction:column; gap:3px; padding:6px; background:rgba(8,14,24,0.97); border:1px solid var(--ed-highlight); box-shadow:0 8px 28px rgba(0,0,0,0.75); font-family:monospace;';
+        document.body.appendChild(menu);
+        document.addEventListener('click', (e) => {
+          if (menu.style.display === 'flex' && !menu.contains(e.target) && e.target !== btn) {
+            menu.style.display = 'none';
+          }
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') menu.style.display = 'none';
+        });
+      }
+
+      const curView = window.currentActiveView || 'dashboard';
+      const curMode = curView === 'explorer' ? (window.explorerMainMode || 'live') : '';
+      const entries = [
+        { view: 'dashboard', mode: '', label: 'DASHBOARD' },
+        { view: 'explorer', mode: 'live', label: 'EXPLORER · LIVE SYSTEM' },
+        { view: 'explorer', mode: 'ledger', label: 'EXPLORER · SYSTEM LEDGER' },
+        { view: 'explorer', mode: 'records', label: 'EXPLORER · RECORDS' },
+        { view: 'explorer', mode: 'cosmic', label: 'EXPLORER · COSMIC EVENTS' },
+        { view: 'fleet', mode: '', label: 'FLEET' },
+        { view: 'route', mode: '', label: 'GALAXY PLOTTER' },
+        { view: 'cmdr', mode: '', label: 'CMDR PROFILE' },
+        { view: 'utility', mode: '', label: 'UTILITY' }
+      ];
+
+      menu.innerHTML = `<div style="font-size:9.5px; color:var(--ed-orange); font-weight:bold; letter-spacing:1.2px; padding:2px 6px 4px 6px; border-bottom:1px dashed var(--ed-border); margin-bottom:2px;">OPEN PAGE IN NEW WINDOW</div>` +
+        entries.map(item => {
+          const isCur = item.view === curView && (!item.mode || item.mode === curMode);
+          return `<button type="button" onclick="openCurrentViewInNewWindow('${item.view}', '${item.mode}')" style="display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; text-align:left; padding:6px 8px; background:${isCur ? 'rgba(0,209,255,0.14)' : 'rgba(255,255,255,0.03)'}; border:1px solid ${isCur ? 'var(--ed-highlight)' : 'rgba(140,172,208,0.18)'}; color:${isCur ? '#fff' : '#c8d6e5'}; font-family:monospace; font-size:11px; font-weight:bold; letter-spacing:0.8px; cursor:pointer;" onmouseover="this.style.borderColor='var(--ed-highlight)'; this.style.color='#fff';" onmouseout="this.style.borderColor='${isCur ? 'var(--ed-highlight)' : 'rgba(140,172,208,0.18)'}'; this.style.color='${isCur ? '#fff' : '#c8d6e5'}';"><span>⧉ ${item.label}</span>${isCur ? '<span style="font-size:9px; color:var(--ed-highlight);">HERE</span>' : ''}</button>`;
+        }).join('');
+
+      menu.style.display = 'flex';
+      if (btn) {
+        const r = btn.getBoundingClientRect();
+        const mW = menu.offsetWidth || 235;
+        menu.style.top = `${Math.round(r.bottom + 5)}px`;
+        menu.style.left = `${Math.max(8, Math.round(r.right - mW))}px`;
+      }
+    }
+    window.toggleNewWindowPickerMenu = toggleNewWindowPickerMenu;
+
+    function getCurrentMonitorAnchor() {
+      const hasAvail = typeof window.screen?.availLeft === 'number' && typeof window.screen?.availTop === 'number';
+      const baseX = hasAvail ? window.screen.availLeft : (window.screenX || 0);
+      const baseY = hasAvail ? window.screen.availTop : (window.screenY || 0);
+      return { x: Math.round(baseX + 60), y: Math.round(baseY + 60) };
+    }
+
+    function saveCurrentMonitorPreference(force = false) {
+      const isPopout = new URLSearchParams(window.location.search).get('popout') === '1';
+      if (isPopout) return;
+      const pos = getCurrentMonitorAnchor();
+      const key = `${pos.x},${pos.y}`;
+      if (!force && key === _lastSavedMonitorKey) return;
+      _lastSavedMonitorKey = key;
+      try {
+        fetch('/api/window/prefs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({ x: pos.x, y: pos.y, fullscreen: 1 })
+        }).catch(() => {});
+      } catch (e) {}
+    }
+
+    function updateFullscreenButtonIcon() {
+      const btn = document.getElementById('btnToggleFullscreen');
+      if (!btn) return;
+      const isFs = !!document.fullscreenElement || (window.innerHeight >= screen.height - 2 && window.innerWidth >= screen.width - 2);
+      btn.innerText = isFs ? '⤡' : '⛶';
+      btn.title = isFs ? 'Exit Fullscreen (F11)' : 'Enter Fullscreen (F11)';
+      btn.style.borderColor = isFs ? 'var(--ed-highlight)' : '';
+      btn.style.color = isFs ? 'var(--ed-highlight)' : '';
+    }
+
+    async function toggleCommandCenterFullscreen() {
+      if (window.edElectron && typeof window.edElectron.toggleFullscreen === 'function') {
+        try {
+          await window.edElectron.toggleFullscreen();
+          setTimeout(() => {
+            updateFullscreenButtonIcon();
+            saveCurrentMonitorPreference(false);
+          }, 120);
+          return;
+        } catch (e) {}
+      }
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else {
+          const isNativeFs = (window.innerHeight >= screen.height - 2 && window.innerWidth >= screen.width - 2);
+          if (isNativeFs) {
+            const res = await fetch('/api/window/toggle-fullscreen', { method: 'POST' });
+            if (!res.ok && typeof edAlert === 'function') {
+              edAlert('Press F11 to exit fullscreen mode.', 'FULLSCREEN');
+            }
+          } else {
+            await document.documentElement.requestFullscreen();
+          }
+        }
+      } catch (e) {
+        try {
+          await fetch('/api/window/toggle-fullscreen', { method: 'POST' });
+        } catch (err) {
+          if (typeof edAlert === 'function') {
+            edAlert('Press F11 to toggle fullscreen mode.', 'FULLSCREEN');
+          }
+        }
+      } finally {
+        setTimeout(() => {
+          updateFullscreenButtonIcon();
+          saveCurrentMonitorPreference(false);
+        }, 180);
+      }
+    }
+
+    document.addEventListener('fullscreenchange', () => {
+      updateFullscreenButtonIcon();
+      saveCurrentMonitorPreference(false);
+    });
+    window.addEventListener('resize', () => {
+      updateFullscreenButtonIcon();
+      saveCurrentMonitorPreference(false);
+    });
+    window.addEventListener('focus', () => saveCurrentMonitorPreference(false));
+    window.addEventListener('beforeunload', () => saveCurrentMonitorPreference(true));
+    document.addEventListener('DOMContentLoaded', () => {
+      updateFullscreenButtonIcon();
+      setTimeout(() => saveCurrentMonitorPreference(false), 600);
+      setInterval(() => saveCurrentMonitorPreference(false), 1500);
+    });
+
+    function closeCommandCenterApp() {
+      const isPopout = new URLSearchParams(window.location.search).get('popout') === '1';
+      if (isPopout) {
+        window.close();
+        return;
+      }
+      const doExit = () => {
+        if (typeof window.runCockpitShutdownSequence === 'function') {
+          window.runCockpitShutdownSequence({
+            onFlush: () => saveCurrentMonitorPreference(true)
+          });
+          return;
+        }
+        saveCurrentMonitorPreference(true);
+        try {
+          fetch('/api/shutdown', { method: 'POST', keepalive: true }).catch(() => {});
+        } catch (e) {}
+        setTimeout(() => {
+          window.close();
+          document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;background:#0b0f19;color:#ff7100;font-family:monospace;font-size:15px;letter-spacing:2px;">COMMAND CENTER SHUT DOWN — YOU MAY CLOSE THIS WINDOW</div>';
+        }, 140);
+      };
+      if (typeof edConfirm === 'function') {
+        edConfirm('Shut down Elite Dangerous Command Center?', doExit);
+      } else {
+        doExit();
+      }
+    }
+  </script>
+
+  <script src="/api/storage/init.js"></script>
+  <script src="js/google_tts_shim.js"></script>
+  <script src="js/data.js?v=24"></script>
+  <script src="js/modals.js?v=25"></script>
+  <script src="js/hud_icons.js?v=32"></script>
+  <script src="js/codex_lore.js?v=24"></script>
+  <script src="js/app.js?v=25"></script>
+  <script src="js/settings.js?v=32"></script>
+  <script src="js/visual_engine.js?v=25"></script>
+  <script src="js/layout_engine.js?v=36"></script>
+  <script src="js/covas.js?v=45"></script>
+  <script src="js/planet_renderer.js?v=15"></script>
+  <script src="js/orrery.js?v=61"></script>
+  <script src="js/explorer.js?v=40"></script>
+  <script src="js/explorer_ledger.js?v=33"></script>
+  <script src="js/records.js?v=30"></script>
+  <script src="js/cosmic_events.js?v=25"></script>
+  <script src="js/updater.js?v=1"></script>
+  <script src="js/setup_wizard.js?v=1"></script>
+  <script src="js/boot_screen.js?v=5"></script>
+  <script src="js/telemetry.js?v=56"></script>
+  <script src="js/views.js?v=58"></script>
+  <script src="js/guide.js?v=6"></script>
+  <script src="js/edsm.js?v=33"></script>
+  <script src="js/comms_settings.js?v=25"></script>
+  <script src="js/immersion.js?v=2"></script>
+  <script src="js/route_plotter.js?v=7"></script>
+</body>
+</html>

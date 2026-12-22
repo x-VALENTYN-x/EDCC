@@ -1,0 +1,93 @@
+{
+  "name": "ed-command-center",
+  "productName": "ED Command Center",
+  "version": "0.9.0-alpha.1",
+  "description": "Elite Dangerous Command Center — Live Cockpit Telemetry, 2D/3D System Map, Exobiology, Fleet, Spansh Galaxy Plotter & COVAS 5.1",
+  "main": "main.js",
+  "author": "Commander",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "start:web": "node server.js",
+    "build:dir": "electron-builder --win dir",
+    "build:nsis": "electron-builder --win nsis",
+    "build:portable": "electron-builder --win portable",
+    "build": "electron-builder --win nsis portable",
+    "publish:github": "electron-builder --win nsis --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9",
+    "msedge-tts": "^2.1.1"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.edcommandcenter.app",
+    "productName": "ED Command Center",
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "server.js",
+      "backend/**/*",
+      "renderer/**/*",
+      "icons/**/*",
+      "!userdata/**/*",
+      "!_updates/**/*",
+      "!dist/**/*",
+      "!reference_images/**/*"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "x-VALENTYN-x",
+        "repo": "EDCC"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ED Command Center",
+      "artifactName": "ED-Command-Center-Setup-${version}.exe",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "ED-Command-Center-Portable-${version}.exe"
+    }
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/x-VALENTYN-x/EDCC.git"
+  }
+}
