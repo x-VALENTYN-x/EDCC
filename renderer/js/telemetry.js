@@ -1296,16 +1296,51 @@ function renderLawPanel(shipLaw, statusData) {
 }
 window.renderLawPanel = renderLawPanel;
 
-// --- TARGET & SLF RENDER (BUG-038: OWN SLF BADGE + ACCURATE LEGAL STATUS & BOUNTIES) ---
+// --- TARGET & SLF RENDER (CC-36: FIXED DOM + SMOOTH CSS TRANSITIONS) ---
+function ensureSmoothTelemetryStyles() {
+  if (document.getElementById('edSmoothTelemetryStyles')) return;
+  const st = document.createElement('style');
+  st.id = 'edSmoothTelemetryStyles';
+  st.textContent = `
+    .ed-bar-fill {
+      transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.22s linear;
+    }
+    #fuelBar {
+      transition: width 0.26s linear, background-color 0.25s linear !important;
+    }
+    #fuelRefuelClip {
+      transition: width 0.26s linear !important;
+    }
+  `;
+  document.head.appendChild(st);
+}
+
+function setSmoothBar(el, pct, bgColor, snapInstant = false) {
+  if (!el) return;
+  const widthStr = `${pct}%`;
+  if (snapInstant) {
+    el.style.transition = 'none';
+    el.style.width = widthStr;
+    if (bgColor) el.style.background = bgColor;
+    void el.offsetWidth;
+    el.style.transition = '';
+    return;
+  }
+  if (el.style.width !== widthStr) el.style.width = widthStr;
+  if (bgColor && el.style.background !== bgColor) el.style.background = bgColor;
+}
+
 function renderTargetAndLawPanel() {
+  ensureSmoothTelemetryStyles();
   const tBox = document.getElementById('liveTargetBox');
   const t = cachedJournalState.target || {};
   const f = cachedJournalState.fighter || { status: "DOCKED", type: "", hull: 100 };
 
   if (tBox) {
-    let nextHtml;
     if (!t.locked) {
-      nextHtml = `<div style="color:#7789a0; text-align:center; padding:14px 0; font-style:italic;">NO TARGET LOCKED</div>`;
+      delete tBox.dataset.targetMode;
+      delete tBox.dataset.targetIdKey;
+      setHtmlPreserveScroll(tBox, `<div style="color:#7789a0; text-align:center; padding:14px 0; font-style:italic;">NO TARGET LOCKED</div>`);
     } else {
       const isOwnAsset = !!t.isOwnAsset;
       const legalLow = String(t.legalStatus || '').trim().toLowerCase();
@@ -1342,75 +1377,141 @@ function renderTargetAndLawPanel() {
       const totalFine = Number(t.globalFine || 0) + Number(t.localFine || 0);
       const scanStage = t.scanStage !== undefined ? `SCAN ${t.scanStage}/3` : 'LOCKED';
 
-      let subHtml = '';
-      if (t.subsystem) {
-        const subPct = Math.max(0, Math.min(100, Math.round(t.subsystemHealth || 0)));
-        subHtml = `
-          <div style="margin-top:8px; padding-top:6px; border-top:1px dashed var(--ed-border);">
+      const curTargetKey = Number(t.uid || 0) > 0
+        ? `uid:${t.uid}`
+        : `${t.ship || ''}|${t.pilotName || ''}|${t.faction || ''}`;
+      const needMount = tBox.dataset.targetMode !== 'locked' || !document.getElementById('tgtShieldBar');
+      const targetSwitched = !needMount && tBox.dataset.targetIdKey && tBox.dataset.targetIdKey !== curTargetKey;
+
+      if (needMount) {
+        tBox.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px; gap:8px;">
+            <div style="min-width:0;">
+              <div id="tgtShipName" style="color:var(--ed-orange); font-weight:bold; font-size:14px;">UNKNOWN</div>
+              <div style="color:#ddd; font-size:12px;"><span id="tgtPilotName">Unknown Pilot</span> <span id="tgtPilotRank" style="color:var(--ed-highlight);">[---]</span></div>
+              <div id="tgtFactionRow" style="color:#9bb0c9; font-size:11px; display:flex; align-items:center; flex-wrap:wrap; gap:4px;"></div>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex-shrink:0;">
+              <div style="display:flex; align-items:center; gap:5px;">
+                <span id="tgtLegalBadge" class="ed-badge info">Scanning</span>
+                <button type="button" class="btn btn-outline btn-small" style="padding:1px 5px; font-size:10px; line-height:1.1;" onclick="clearStaleTargetDisplay()" title="Clear target display">✕</button>
+              </div>
+              <span id="tgtScanStage" style="font-size:10px; color:#8fa3bc;">LOCKED</span>
+            </div>
+          </div>
+
+          <div style="margin-top:6px;">
+            <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:2px;">
+              <span style="color:var(--ed-highlight);">SHIELD</span>
+              <span id="tgtShieldText" style="color:#fff;">---</span>
+            </div>
+            <div class="ed-bar-track" style="margin-bottom:5px;"><div id="tgtShieldBar" class="ed-bar-fill" style="width:0%; background:var(--ed-highlight);"></div></div>
+            <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:2px;">
+              <span style="color:var(--ed-orange);">HULL</span>
+              <span id="tgtHullText" style="color:#fff;">---</span>
+            </div>
+            <div class="ed-bar-track"><div id="tgtHullBar" class="ed-bar-fill" style="width:0%; background:var(--ed-orange);"></div></div>
+          </div>
+
+          <div id="tgtSubWrap" style="display:none; margin-top:8px; padding-top:6px; border-top:1px dashed var(--ed-border);">
             <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-bottom:2px;">
-              <span style="color:var(--ed-orange);">SUBSYSTEM: ${telEsc(String(t.subsystem).toUpperCase())}</span>
-              <span style="color:#fff; font-weight:bold;">${subPct}%</span>
+              <span id="tgtSubName" style="color:var(--ed-orange);">SUBSYSTEM</span>
+              <span id="tgtSubText" style="color:#fff; font-weight:bold;">0%</span>
             </div>
-            <div class="ed-bar-track"><div class="ed-bar-fill" style="width:${subPct}%; background:var(--ed-warning);"></div></div>
+            <div class="ed-bar-track"><div id="tgtSubBar" class="ed-bar-fill" style="width:0%; background:var(--ed-warning);"></div></div>
           </div>
+
+          <div id="tgtBountyWrap" style="display:none; margin-top:6px; gap:8px; flex-wrap:wrap; font-size:11px;"></div>
         `;
+        tBox.dataset.targetMode = 'locked';
+        tBox.dataset.lastRenderHtml = '';
+      }
+      tBox.dataset.targetIdKey = curTargetKey;
+
+      const snapBars = needMount || targetSwitched;
+      const shipEl = document.getElementById('tgtShipName');
+      if (shipEl) {
+        const sTxt = String(t.ship || 'UNKNOWN').toUpperCase();
+        if (shipEl.textContent !== sTxt) shipEl.textContent = sTxt;
+        shipEl.style.color = isOwnAsset ? 'var(--ed-green)' : 'var(--ed-orange)';
+      }
+      const pilotEl = document.getElementById('tgtPilotName');
+      if (pilotEl) {
+        const pTxt = t.pilotName || 'Unknown Pilot';
+        if (pilotEl.textContent !== pTxt) pilotEl.textContent = pTxt;
+      }
+      const rankEl = document.getElementById('tgtPilotRank');
+      if (rankEl) {
+        const rTxt = `[${t.pilotRank || '---'}]`;
+        if (rankEl.textContent !== rTxt) rankEl.textContent = rTxt;
+      }
+      const facEl = document.getElementById('tgtFactionRow');
+      if (facEl) {
+        const powerHtml = t.power ? (() => {
+          const pm = typeof window.edPowerplayMeta === 'function' ? window.edPowerplayMeta(t.power) : null;
+          const pi = typeof window.edPowerplayIcon === 'function' ? window.edPowerplayIcon(t.power, 13) : '';
+          return `<span>·</span><span style="display:inline-flex; align-items:center; gap:3px; color:${pm ? pm.color : 'var(--ed-orange)'}; font-weight:bold;">${pi}<span>${telEsc(t.power)}</span></span>`;
+        })() : '';
+        const facHtml = `<span>${telEsc(isOwnAsset ? 'FRIENDLY DEPLOYED ASSET' : (t.faction || '---'))}</span>${powerHtml}`;
+        setHtmlPreserveScroll(facEl, facHtml);
+      }
+      const legEl = document.getElementById('tgtLegalBadge');
+      if (legEl) {
+        const nextCls = `ed-badge ${legalClass}`;
+        if (legEl.className !== nextCls) legEl.className = nextCls;
+        if (legEl.textContent !== legalLabel) legEl.textContent = legalLabel;
+      }
+      const stgEl = document.getElementById('tgtScanStage');
+      if (stgEl && stgEl.textContent !== scanStage) stgEl.textContent = scanStage;
+
+      const shTxtEl = document.getElementById('tgtShieldText');
+      if (shTxtEl && shTxtEl.textContent !== shieldText) shTxtEl.textContent = shieldText;
+      setSmoothBar(document.getElementById('tgtShieldBar'), shieldPct, 'var(--ed-highlight)', snapBars);
+
+      const hlTxtEl = document.getElementById('tgtHullText');
+      if (hlTxtEl && hlTxtEl.textContent !== hullText) hlTxtEl.textContent = hullText;
+      const hullCol = (hasHull && hullPct < 30) ? 'var(--ed-red)' : 'var(--ed-orange)';
+      setSmoothBar(document.getElementById('tgtHullBar'), hullPct, hullCol, snapBars);
+
+      const subWrap = document.getElementById('tgtSubWrap');
+      if (subWrap) {
+        if (t.subsystem) {
+          const subKey = String(t.subsystem).toUpperCase();
+          const subSwitched = subWrap.dataset.lastSub && subWrap.dataset.lastSub !== subKey;
+          subWrap.dataset.lastSub = subKey;
+          subWrap.style.display = 'block';
+          const subPct = Math.max(0, Math.min(100, Math.round(t.subsystemHealth || 0)));
+          const subNameEl = document.getElementById('tgtSubName');
+          const subTxtEl = document.getElementById('tgtSubText');
+          const subTitle = `SUBSYSTEM: ${subKey}`;
+          if (subNameEl && subNameEl.textContent !== subTitle) subNameEl.textContent = subTitle;
+          if (subTxtEl && subTxtEl.textContent !== `${subPct}%`) subTxtEl.textContent = `${subPct}%`;
+          setSmoothBar(document.getElementById('tgtSubBar'), subPct, subPct < 30 ? 'var(--ed-red)' : 'var(--ed-warning)', snapBars || subSwitched);
+        } else {
+          subWrap.style.display = 'none';
+          delete subWrap.dataset.lastSub;
+        }
       }
 
-      let bountyHtml = '';
-      if (!isOwnAsset && (stdBounty > 0 || localBounty > 0 || globalBounty > 0 || unconfBounty > 0 || totalFine > 0)) {
-        const badges = [];
-        if (stdBounty > 0) {
-          badges.push(`<span class="ed-badge ${isLocallyWanted ? 'danger' : 'info'}">BOUNTY: ${stdBounty.toLocaleString()} CR</span>`);
+      const bntWrap = document.getElementById('tgtBountyWrap');
+      if (bntWrap) {
+        if (!isOwnAsset && (stdBounty > 0 || localBounty > 0 || globalBounty > 0 || unconfBounty > 0 || totalFine > 0)) {
+          const badges = [];
+          if (stdBounty > 0) badges.push(`<span class="ed-badge ${isLocallyWanted ? 'danger' : 'info'}">BOUNTY: ${stdBounty.toLocaleString()} CR</span>`);
+          if (localBounty > 0) badges.push(`<span class="ed-badge ${isLocallyWanted ? 'danger' : 'warn'}">LOCAL BOUNTY: ${localBounty.toLocaleString()} CR</span>`);
+          if (globalBounty > 0) {
+            const gLabel = isLocallyWanted ? 'GLOBAL BOUNTY' : 'OTHER SYS BOUNTY';
+            badges.push(`<span class="ed-badge ${isLocallyWanted ? 'danger' : 'info'}">${gLabel}: ${globalBounty.toLocaleString()} CR</span>`);
+          }
+          if (unconfBounty > 0) badges.push(`<span class="ed-badge warn">UNCONF BOUNTY: ${unconfBounty.toLocaleString()} CR</span>`);
+          if (totalFine > 0) badges.push(`<span class="ed-badge info">FINE: ${totalFine.toLocaleString()} CR</span>`);
+          bntWrap.style.display = 'flex';
+          setHtmlPreserveScroll(bntWrap, badges.join(''));
+        } else {
+          bntWrap.style.display = 'none';
         }
-        if (localBounty > 0) {
-          badges.push(`<span class="ed-badge ${isLocallyWanted ? 'danger' : 'warn'}">LOCAL BOUNTY: ${localBounty.toLocaleString()} CR</span>`);
-        }
-        if (globalBounty > 0) {
-          const gLabel = isLocallyWanted ? 'GLOBAL BOUNTY' : 'OTHER SYS BOUNTY';
-          badges.push(`<span class="ed-badge ${isLocallyWanted ? 'danger' : 'info'}">${gLabel}: ${globalBounty.toLocaleString()} CR</span>`);
-        }
-        if (unconfBounty > 0) {
-          badges.push(`<span class="ed-badge warn">UNCONF BOUNTY: ${unconfBounty.toLocaleString()} CR</span>`);
-        }
-        if (totalFine > 0) {
-          badges.push(`<span class="ed-badge info">FINE: ${totalFine.toLocaleString()} CR</span>`);
-        }
-        bountyHtml = `<div style="margin-top:6px; display:flex; gap:8px; flex-wrap:wrap; font-size:11px;">${badges.join('')}</div>`;
       }
-
-      nextHtml = `
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px; gap:8px;">
-          <div style="min-width:0;">
-            <div style="color:${isOwnAsset ? 'var(--ed-green)' : 'var(--ed-orange)'}; font-weight:bold; font-size:14px;">${telEsc(String(t.ship || 'UNKNOWN').toUpperCase())}</div>
-            <div style="color:#ddd; font-size:12px;">${telEsc(t.pilotName || 'Unknown Pilot')} <span style="color:var(--ed-highlight);">[${telEsc(t.pilotRank || '---')}]</span></div>
-            <div style="color:#9bb0c9; font-size:11px; display:flex; align-items:center; flex-wrap:wrap; gap:4px;"><span>${telEsc(isOwnAsset ? 'FRIENDLY DEPLOYED ASSET' : (t.faction || '---'))}</span>${t.power ? (() => { const pm = typeof window.edPowerplayMeta === 'function' ? window.edPowerplayMeta(t.power) : null; const pi = typeof window.edPowerplayIcon === 'function' ? window.edPowerplayIcon(t.power, 13) : ''; return `<span>·</span><span style="display:inline-flex; align-items:center; gap:3px; color:${pm ? pm.color : 'var(--ed-orange)'}; font-weight:bold;">${pi}<span>${telEsc(t.power)}</span></span>`; })() : ''}</div>
-          </div>
-          <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex-shrink:0;">
-            <div style="display:flex; align-items:center; gap:5px;">
-              <span class="ed-badge ${legalClass}">${telEsc(legalLabel)}</span>
-              <button type="button" class="btn btn-outline btn-small" style="padding:1px 5px; font-size:10px; line-height:1.1;" onclick="clearStaleTargetDisplay()" title="Clear target display">✕</button>
-            </div>
-            <span style="font-size:10px; color:#8fa3bc;">${telEsc(scanStage)}</span>
-          </div>
-        </div>
-
-        <div style="margin-top:6px;">
-          <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:2px;">
-            <span style="color:var(--ed-highlight);">SHIELD</span>
-            <span style="color:#fff;">${shieldText}</span>
-          </div>
-          <div class="ed-bar-track" style="margin-bottom:5px;"><div class="ed-bar-fill" style="width:${shieldPct}%; background:var(--ed-highlight);"></div></div>
-          <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:2px;">
-            <span style="color:var(--ed-orange);">HULL</span>
-            <span style="color:#fff;">${hullText}</span>
-          </div>
-          <div class="ed-bar-track"><div class="ed-bar-fill" style="width:${hullPct}%; background:${(hasHull && hullPct < 30) ? 'var(--ed-red)' : 'var(--ed-orange)'};"></div></div>
-        </div>
-        ${subHtml}
-        ${bountyHtml}
-      `;
     }
-    setHtmlPreserveScroll(tBox, nextHtml);
   }
 
   const fStatusEl = document.getElementById('fighterStatusText');
@@ -1433,10 +1534,7 @@ function renderTargetAndLawPanel() {
         fPctEl.innerText = `${fHull}%`;
         fPctEl.style.color = fHull < 35 ? 'var(--ed-red)' : 'var(--ed-green)';
       }
-      if (fBarEl) {
-        fBarEl.style.width = `${fHull}%`;
-        fBarEl.style.background = fHull < 35 ? 'var(--ed-red)' : 'var(--ed-green)';
-      }
+      setSmoothBar(fBarEl, fHull, fHull < 35 ? 'var(--ed-red)' : 'var(--ed-green)', false);
     } else {
       fHullRow.style.display = 'none';
     }
@@ -1521,15 +1619,13 @@ async function pollCockpitData() {
 
     const hasTarget = !!cachedJournalState.target?.locked;
     const onSurface = (flagsNow & 2097152) !== 0;
+    const isScoopingNow = (flagsNow & 2048) !== 0 || !!(window._edFuelDeltaRefuelUntil && Date.now() < window._edFuelDeltaRefuelUntil);
     const hasActiveBio = Array.isArray(window.edExobioDistanceState) && window.edExobioDistanceState.length > 0;
     const isDocked = (flagsNow & 1) !== 0;
-    const onExplorer = !!document.getElementById('explorerViewRoot');
 
-    if (onSurface) nextDelay = 250;
-    else if (hasTarget || hasActiveBio) nextDelay = 500;
-    else if (onExplorer) nextDelay = 1000;
-    else if (isDocked) nextDelay = 1500;
-    else nextDelay = 1000;
+    if (onSurface || isScoopingNow || hasTarget || hasActiveBio) nextDelay = 250;
+    else if (isDocked) nextDelay = 1000;
+    else nextDelay = 350;
 
     let profileChanged = false;
     if (j.cmdrName && profile.cmdrName !== j.cmdrName) { profile.cmdrName = j.cmdrName; profileChanged = true; }
@@ -1668,8 +1764,9 @@ async function pollCockpitData() {
     if (statusData) {
       let flags = statusData.Flags || 0;
       const hasLatLon = (flags & 2097152) !== 0;
-      const inSlv = (flags2Now & 4194304) !== 0;
-      const inSrv = ((flags & 67108864) !== 0) && !inSlv;
+      const inMainShip = (flags & 16777216) !== 0;
+      const inSlv = !inMainShip && ((flags2Now & 4194304) !== 0);
+      const inSrv = !inMainShip && ((flags & 67108864) !== 0) && !inSlv;
 
       const prevMot = window._edLiveSurfaceMotion || { hasLatLon: false, gndSpeed: 0, vertSpeed: 0, lastUpdateWallMs: 0 };
       let gndSpeed = 0;
@@ -1829,7 +1926,10 @@ async function pollCockpitData() {
           maxTank = (cachedJournalState.latestLoadout && cachedJournalState.latestLoadout.FuelCapacity && cachedJournalState.latestLoadout.FuelCapacity.Main)
             || [2, 4, 8, 16, 32, 64, 128, 256].find(v => v >= current) || current || 1;
           const pct = Math.min((current / maxTank) * 100, 100);
-          document.getElementById('fuelText').innerText = `${current.toFixed(1)} / ${maxTank.toFixed(1)} T`;
+          const isScoopingEarly = (flagsNow & 2048) !== 0 || !!(window._edFuelDeltaRefuelUntil && Date.now() < window._edFuelDeltaRefuelUntil);
+          document.getElementById('fuelText').innerText = isScoopingEarly
+            ? `${current.toFixed(2)} / ${maxTank.toFixed(1)} T`
+            : `${current.toFixed(1)} / ${maxTank.toFixed(1)} T`;
           const fuelBarEl = document.getElementById('fuelBar');
           if (fuelBarEl) {
             fuelBarEl.style.width = `${pct}%`;

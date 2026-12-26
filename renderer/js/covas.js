@@ -3090,8 +3090,9 @@ function runCovasV3Engine(payload) {
 
   const wasOnSurface = (_covasState.prevFlags & 2097152) !== 0;
   const isOnSurface = (flags & 2097152) !== 0;
-  const inSlvNow = (flags2 & 4194304) !== 0;
-  const inSrvNow = ((flags & 67108864) !== 0) && !inSlvNow;
+  const inMainShipNow = (flags & 16777216) !== 0;
+  const inSlvNow = !inMainShipNow && ((flags2 & 4194304) !== 0);
+  const inSrvNow = !inMainShipNow && ((flags & 67108864) !== 0) && !inSlvNow;
   const isLandedNow = (flags & 2) !== 0;
   if (!isOnSurface) {
     _covasState.highGAnnounced = false;

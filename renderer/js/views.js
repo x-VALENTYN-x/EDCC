@@ -2072,8 +2072,9 @@ function updateVariometerPanel(payload, motion = null) {
     const flags2 = Number(st.Flags2 || 0);
 
     const onFoot = (flags2 & 1) !== 0;
-    const inSlv = !onFoot && ((flags2 & 4194304) !== 0);
-    const inSrv = !onFoot && !inSlv && ((flags & 67108864) !== 0);
+    const inMainShip = (flags & 16777216) !== 0;
+    const inSlv = !onFoot && !inMainShip && ((flags2 & 4194304) !== 0);
+    const inSrv = !onFoot && !inMainShip && !inSlv && ((flags & 67108864) !== 0);
     const hasLatLon = ((flags & 2097152) !== 0) && st.Latitude !== undefined && st.Longitude !== undefined;
     const landed = (flags & 2) !== 0;
     const distList = Array.isArray(window.edExobioDistanceState) ? window.edExobioDistanceState : [];
@@ -2234,53 +2235,260 @@ function updateVariometerPanel(payload, motion = null) {
     }
 
     if (showFullRadar) {
-        delete bodyEl.dataset.varioViewMode;
-        const vSign = vertSpeed > 0.2 ? '+' : '';
-        const compactStatusStrip = onFoot
-            ? `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,0,0,0.42); border:1px solid var(--ed-border); font-size:10px; color:#9bb0c9;">
-                <span>HDG <b style="color:#fff;">${String(curHdg).padStart(3, '0')}°</b></span>
-                <span>O2 <b style="color:${o2Pct !== null && o2Pct < 25 ? 'var(--ed-red)' : 'var(--ed-green)'};">${o2Pct !== null ? `${o2Pct}%` : '---'}</b></span>
-                <span>${curLat.toFixed(3)}°, ${curLon.toFixed(3)}°</span>
-               </div>`
-            : `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,0,0,0.42); border:1px solid var(--ed-border); font-size:10px; color:#9bb0c9;">
-                <span>ALT <b style="color:#fff;">${fmtAlt(curAlt)}</b></span>
-                <span>VSI <b style="color:${vertSpeed < -15 ? 'var(--ed-warning)' : 'var(--ed-green)'};">${vSign}${vertSpeed.toFixed(0)}m/s</b></span>
-                <span>GND <b style="color:var(--ed-highlight);">${fmtSpd(gndSpeed)}</b></span>
-                <span>HDG <b style="color:#fff;">${String(curHdg).padStart(3, '0')}°</b></span>
-               </div>`;
+        const radarSig = distList.map(d => `${d.bodyId ?? ''}|${d.species || ''}|${d.samples || 0}|${(d.points || []).length}`).join(';;');
+        const stripKind = onFoot ? 'foot' : 'flight';
+        const needMount = bodyEl.dataset.varioViewMode !== 'bio_radar'
+            || bodyEl.dataset.bioRadarSig !== radarSig
+            || bodyEl.dataset.bioRadarStrip !== stripKind
+            || !document.getElementById('bioRadarCardsSlot');
 
-        dashSetHtmlPreserveScroll(
-            bodyEl,
-            headerStripHtml + dashBuildBioRadarCardsHtml(distList, hdgDeg, 140) + compactStatusStrip + targetNavHtml
-        );
+        const size = 140;
+        const cx = 70, cy = 70, outerR = 60, divR = 41;
+        const cardDefs = [
+            { lbl: 'N', x: 70, y: 17, col: '#ff7100' },
+            { lbl: 'E', x: 123, y: 70, col: '#8fa3bc' },
+            { lbl: 'S', x: 70, y: 123, col: '#8fa3bc' },
+            { lbl: 'W', x: 17, y: 70, col: '#8fa3bc' }
+        ];
+
+        if (needMount) {
+            const cardsSkeleton = distList.map((d, idx) => {
+                const pts = Array.isArray(d.points) ? d.points : [];
+                const cardSvgTexts = cardDefs.map(c =>
+                    `<text id="bioCardLbl_${idx}_${c.lbl}" x="${c.x}" y="${c.y}" fill="${c.col}" font-family="monospace" font-size="9" font-weight="bold" text-anchor="middle" dominant-baseline="central" style="transform-box:view-box; transform-origin:${c.x}px ${c.y}px; transition:transform 0.28s cubic-bezier(0.22,1,0.36,1);">${c.lbl}</text>`
+                ).join('');
+                const ptMarkersSvg = pts.map((pt, pIdx) => `
+                    <line id="bioPtLine_${idx}_${pIdx}" x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy}" stroke="#ff5a36" stroke-opacity="0.52" stroke-width="1.15" stroke-dasharray="2.5,2"/>
+                    <circle id="bioPtCirc_${idx}_${pIdx}" cx="${cx}" cy="${cy}" r="5.5" fill="rgba(5,10,18,0.92)" stroke="#ff5a36" stroke-width="1.5"/>
+                    <text id="bioPtTxt_${idx}_${pIdx}" x="${cx}" y="${cy}" fill="#ff5a36" font-family="monospace" font-size="7.5" font-weight="bold" text-anchor="middle" dominant-baseline="central">S${pt.idx}</text>
+                `).join('');
+                const ptListRows = pts.length > 0
+                    ? pts.map((pt, pIdx) => `
+                        <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#9bb0c9;">
+                            <span>Sample #${pt.idx}</span>
+                            <span id="bioPtDist_${idx}_${pIdx}" style="color:var(--ed-orange); font-weight:bold;">---</span>
+                        </div>
+                    `).join('')
+                    : `<div style="font-size:10px; color:#7789a0;">Move on surface to lock GPS coordinates.</div>`;
+
+                return `
+                    <div id="bioCard_${idx}" style="display:flex; gap:11px; align-items:center; padding:8px 10px; background:rgba(0,0,0,0.54); border:1px solid rgba(0,209,255,0.34); border-left:3px solid var(--ed-highlight); margin-bottom:6px; transition:border-color 0.22s linear;">
+                        <svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" style="flex-shrink:0; background:radial-gradient(circle, rgba(0,209,255,0.09) 0%, rgba(4,8,15,0.94) 76%); border:1px solid rgba(0,209,255,0.32); border-radius:2px;">
+                            <circle cx="${cx}" cy="${cy}" r="${outerR}" fill="none" stroke="rgba(140,172,208,0.36)" stroke-width="1"/>
+                            <circle id="bioRing_${idx}" cx="${cx}" cy="${cy}" r="${divR}" fill="rgba(255,90,54,0.06)" stroke="#00d1ff" stroke-width="1.35" stroke-dasharray="3.5,2.5" style="transition:stroke 0.22s linear, fill 0.22s linear;"/>
+                            <line x1="${cx}" y1="${cy - outerR}" x2="${cx}" y2="${cy - outerR + 5}" stroke="#ffffff" stroke-width="1.5"/>
+                            <g id="bioRot_${idx}" style="transform-box:view-box; transform-origin:${cx}px ${cy}px; transition:transform 0.28s cubic-bezier(0.22,1,0.36,1);">
+                                ${cardSvgTexts}
+                                ${ptMarkersSvg}
+                            </g>
+                            <polygon id="bioArrow_${idx}" points="${cx},${cy - 6} ${cx - 4.2},${cy + 4.4} ${cx},${cy + 1.8} ${cx + 4.2},${cy + 4.4}" fill="#00d1ff" stroke="#04101a" stroke-width="0.6"/>
+                        </svg>
+                        <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:5px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                                <span style="color:#fff; font-weight:bold; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(d.species)}</span>
+                                <div style="flex-shrink:0;">${dashRenderBioThreePips(d.samples, d.samples >= 3)}</div>
+                            </div>
+                            <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px;">
+                                <span id="bioDistTxt_${idx}" style="color:var(--ed-highlight); font-weight:bold;">---</span>
+                                <span id="bioHdgTxt_${idx}" style="color:#8fa3bc; font-size:10px;">N-UP</span>
+                            </div>
+                            <div class="ed-bar-track" style="height:6px;"><div id="bioBar_${idx}" class="ed-bar-fill" style="width:0%; background:var(--ed-highlight); transition:width 0.28s cubic-bezier(0.22,1,0.36,1), background-color 0.22s linear;"></div></div>
+                            <div style="display:flex; flex-direction:column; gap:3px; margin-top:2px; padding-top:4px; border-top:1px dashed rgba(255,255,255,0.08);">${ptListRows}</div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            const stripSkeleton = onFoot
+                ? `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,0,0,0.42); border:1px solid var(--ed-border); font-size:10px; color:#9bb0c9;">
+                    <span>HDG <b id="bioStripHdg" style="color:#fff;">000°</b></span>
+                    <span>O2 <b id="bioStripO2" style="color:var(--ed-green);">---</b></span>
+                    <span id="bioStripCoords">0.000°, 0.000°</span>
+                   </div>`
+                : `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,0,0,0.42); border:1px solid var(--ed-border); font-size:10px; color:#9bb0c9;">
+                    <span>ALT <b id="bioStripAlt" style="color:#fff;">0m</b></span>
+                    <span>VSI <b id="bioStripVsi" style="color:var(--ed-green);">0m/s</b></span>
+                    <span>GND <b id="bioStripGnd" style="color:var(--ed-highlight);">0m/s</b></span>
+                    <span>HDG <b id="bioStripHdg" style="color:#fff;">000°</b></span>
+                   </div>`;
+
+            bodyEl.innerHTML = `
+                <div id="bioRadarHeaderSlot"></div>
+                <div id="bioRadarCardsSlot">${cardsSkeleton}</div>
+                ${stripSkeleton}
+                <div id="bioRadarTargetSlot"></div>
+            `;
+            bodyEl.dataset.varioViewMode = 'bio_radar';
+            bodyEl.dataset.bioRadarSig = radarSig;
+            bodyEl.dataset.bioRadarStrip = stripKind;
+            bodyEl.dataset.lastRenderHtml = '';
+        }
+
+        dashSetHtmlPreserveScroll(document.getElementById('bioRadarHeaderSlot'), headerStripHtml);
+        dashSetHtmlPreserveScroll(document.getElementById('bioRadarTargetSlot'), targetNavHtml);
+
+        distList.forEach((d, idx) => {
+            const minReq = Math.max(1, Number(d.minDistanceM || 500));
+            const curD = d.currentDistM;
+            const pct = curD !== null ? Math.min(100, Math.round((curD / minReq) * 100)) : 0;
+            const remainM = curD !== null ? Math.max(0, minReq - curD) : minReq;
+            const col = d.ready ? 'var(--ed-green)' : 'var(--ed-highlight)';
+            const hexCol = d.ready ? '#00ff66' : '#00d1ff';
+            const rawHdg = hdgDeg !== null ? hdgDeg : (d.headingDeg ?? null);
+            const normHdg = (rawHdg !== null && !Number.isNaN(Number(rawHdg))) ? (((Math.round(Number(rawHdg)) % 360) + 360) % 360) : null;
+            const hdgAngle = normHdg !== null ? normHdg : 0;
+
+            const cardEl = document.getElementById(`bioCard_${idx}`);
+            if (cardEl) {
+                cardEl.style.borderColor = d.ready ? 'rgba(0,255,102,0.52)' : 'rgba(0,209,255,0.34)';
+                cardEl.style.borderLeftColor = col;
+            }
+            const ringEl = document.getElementById(`bioRing_${idx}`);
+            if (ringEl) {
+                ringEl.setAttribute('stroke', hexCol);
+                ringEl.setAttribute('fill', d.ready ? 'rgba(0,255,102,0.07)' : 'rgba(255,90,54,0.06)');
+            }
+            const arrowEl = document.getElementById(`bioArrow_${idx}`);
+            if (arrowEl) arrowEl.setAttribute('fill', hexCol);
+
+            // Shortest-angle continuous rotation so crossing 359° -> 0° never spins backwards
+            let nextRot = -hdgAngle;
+            const rotEl = document.getElementById(`bioRot_${idx}`);
+            if (rotEl) {
+                const prevRot = Number(rotEl.dataset.rotDeg);
+                if (!Number.isNaN(prevRot)) {
+                    let diff = ((-hdgAngle) - prevRot) % 360;
+                    if (diff > 180) diff -= 360;
+                    if (diff < -180) diff += 360;
+                    nextRot = prevRot + diff;
+                }
+                rotEl.dataset.rotDeg = String(nextRot);
+                rotEl.style.transform = `rotate(${nextRot.toFixed(1)}deg)`;
+            }
+
+            const counterRot = -nextRot;
+            cardDefs.forEach(c => {
+                const lblEl = document.getElementById(`bioCardLbl_${idx}_${c.lbl}`);
+                if (lblEl) lblEl.style.transform = `rotate(${counterRot.toFixed(1)}deg)`;
+            });
+
+            const pts = Array.isArray(d.points) ? d.points : [];
+            pts.forEach((pt, pIdx) => {
+                const aRad = (Number(pt.bearingDeg || 0) - 90) * (Math.PI / 180);
+                const rPx = Math.min(outerR - 11, Math.min(1.42, Number(pt.distM || 0) / minReq) * divR);
+                const px = cx + Math.cos(aRad) * rPx;
+                const py = cy + Math.sin(aRad) * rPx;
+                const mCol = Number(pt.distM || 0) >= minReq ? '#00ff66' : '#ff5a36';
+                const lnEl = document.getElementById(`bioPtLine_${idx}_${pIdx}`);
+                const crEl = document.getElementById(`bioPtCirc_${idx}_${pIdx}`);
+                const txEl = document.getElementById(`bioPtTxt_${idx}_${pIdx}`);
+                if (lnEl) {
+                    lnEl.setAttribute('x2', px.toFixed(1));
+                    lnEl.setAttribute('y2', py.toFixed(1));
+                    lnEl.setAttribute('stroke', mCol);
+                }
+                if (crEl) {
+                    crEl.setAttribute('cx', px.toFixed(1));
+                    crEl.setAttribute('cy', py.toFixed(1));
+                    crEl.setAttribute('stroke', mCol);
+                }
+                if (txEl) {
+                    txEl.setAttribute('x', px.toFixed(1));
+                    txEl.setAttribute('y', py.toFixed(1));
+                    txEl.setAttribute('fill', mCol);
+                    txEl.setAttribute('transform', `rotate(${counterRot.toFixed(1)} ${px.toFixed(1)} ${py.toFixed(1)})`);
+                }
+                const ptRowEl = document.getElementById(`bioPtDist_${idx}_${pIdx}`);
+                if (ptRowEl) {
+                    const brgNorm = ((Math.round(Number(pt.bearingDeg || 0)) % 360) + 360) % 360;
+                    const txt = `${pt.distM}m · ${String(brgNorm).padStart(3, '0')}°`;
+                    if (ptRowEl.textContent !== txt) ptRowEl.textContent = txt;
+                    ptRowEl.style.color = pt.distM >= minReq ? 'var(--ed-green)' : 'var(--ed-orange)';
+                }
+            });
+
+            const dTxtEl = document.getElementById(`bioDistTxt_${idx}`);
+            if (dTxtEl) {
+                const distLabel = d.ready
+                    ? `✓ READY (${curD}m)`
+                    : (curD !== null ? `${curD}m / ${minReq}m (${remainM}m left)` : `Min ${minReq}m`);
+                if (dTxtEl.textContent !== distLabel) dTxtEl.textContent = distLabel;
+                dTxtEl.style.color = col;
+            }
+            const hTxtEl = document.getElementById(`bioHdgTxt_${idx}`);
+            if (hTxtEl) {
+                const hdgLabel = normHdg !== null ? `HDG ${String(normHdg).padStart(3, '0')}°` : 'N-UP';
+                if (hTxtEl.textContent !== hdgLabel) hTxtEl.textContent = hdgLabel;
+            }
+            const barEl = document.getElementById(`bioBar_${idx}`);
+            if (barEl) {
+                barEl.style.width = `${pct}%`;
+                barEl.style.background = col;
+            }
+        });
+
+        setT('bioStripHdg', `${String(curHdg).padStart(3, '0')}°`);
+        if (onFoot) {
+            const o2El = document.getElementById('bioStripO2');
+            if (o2El) {
+                const o2Str = o2Pct !== null ? `${o2Pct}%` : '---';
+                if (o2El.textContent !== o2Str) o2El.textContent = o2Str;
+                o2El.style.color = (o2Pct !== null && o2Pct < 25) ? 'var(--ed-red)' : 'var(--ed-green)';
+            }
+            setT('bioStripCoords', `${curLat.toFixed(3)}°, ${curLon.toFixed(3)}°`);
+        } else {
+            const vSign = vertSpeed > 0.2 ? '+' : '';
+            setT('bioStripAlt', fmtAlt(curAlt));
+            const vsiEl = document.getElementById('bioStripVsi');
+            if (vsiEl) {
+                const vStr = `${vSign}${vertSpeed.toFixed(0)}m/s`;
+                if (vsiEl.textContent !== vStr) vsiEl.textContent = vStr;
+                vsiEl.style.color = vertSpeed < -15 ? 'var(--ed-warning)' : 'var(--ed-green)';
+            }
+            setT('bioStripGnd', fmtSpd(gndSpeed));
+        }
         return;
     }
 
     if (onFoot) {
-        delete bodyEl.dataset.varioViewMode;
-        const footHtml = `
-            ${headerStripHtml}
-            <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:5px; font-size:11px; margin-bottom:5px;">
-                <div class="mini-kpi-box" style="padding:5px 6px;">
-                    <div class="mini-kpi-label">HEADING</div>
-                    <div style="color:#fff; font-weight:bold;">${String(curHdg).padStart(3, '0')}°</div>
+        if (bodyEl.dataset.varioViewMode !== 'on_foot' || !document.getElementById('varioFootHdg')) {
+            bodyEl.innerHTML = `
+                <div id="varioFootHeaderSlot"></div>
+                <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:5px; font-size:11px; margin-bottom:5px;">
+                    <div class="mini-kpi-box" style="padding:5px 6px;">
+                        <div class="mini-kpi-label">HEADING</div>
+                        <div id="varioFootHdg" style="color:#fff; font-weight:bold;">000°</div>
+                    </div>
+                    <div class="mini-kpi-box" style="padding:5px 6px;">
+                        <div class="mini-kpi-label">ALTITUDE</div>
+                        <div id="varioFootAlt" style="color:#fff; font-weight:bold;">0m</div>
+                    </div>
+                    <div class="mini-kpi-box" style="padding:5px 6px;">
+                        <div class="mini-kpi-label">SUIT O2</div>
+                        <div id="varioFootO2" style="color:var(--ed-green); font-weight:bold;">---</div>
+                    </div>
                 </div>
-                <div class="mini-kpi-box" style="padding:5px 6px;">
-                    <div class="mini-kpi-label">ALTITUDE</div>
-                    <div style="color:#fff; font-weight:bold;">${fmtAlt(curAlt)}</div>
+                <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#9bb0c9; padding:4px 7px; background:rgba(0,0,0,0.38);">
+                    <span>LAT: <b id="varioFootLat" style="color:#eef6ff;">0.0000°</b></span>
+                    <span>LON: <b id="varioFootLon" style="color:#eef6ff;">0.0000°</b></span>
                 </div>
-                <div class="mini-kpi-box" style="padding:5px 6px;">
-                    <div class="mini-kpi-label">SUIT O2</div>
-                    <div style="color:${o2Pct !== null && o2Pct < 25 ? 'var(--ed-red)' : 'var(--ed-green)'}; font-weight:bold;">${o2Pct !== null ? `${o2Pct}%` : '---'}</div>
-                </div>
-            </div>
-            <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#9bb0c9; padding:4px 7px; background:rgba(0,0,0,0.38);">
-                <span>LAT: <b style="color:#eef6ff;">${curLat.toFixed(4)}°</b></span>
-                <span>LON: <b style="color:#eef6ff;">${curLon.toFixed(4)}°</b></span>
-            </div>
-            ${targetNavHtml}
-        `;
-        dashSetHtmlPreserveScroll(bodyEl, footHtml);
+                <div id="varioFootTargetSlot"></div>
+            `;
+            bodyEl.dataset.varioViewMode = 'on_foot';
+            bodyEl.dataset.lastRenderHtml = '';
+        }
+        dashSetHtmlPreserveScroll(document.getElementById('varioFootHeaderSlot'), headerStripHtml);
+        setT('varioFootHdg', `${String(curHdg).padStart(3, '0')}°`);
+        setT('varioFootAlt', fmtAlt(curAlt));
+        const footO2 = document.getElementById('varioFootO2');
+        if (footO2) {
+            const o2Txt = o2Pct !== null ? `${o2Pct}%` : '---';
+            if (footO2.textContent !== o2Txt) footO2.textContent = o2Txt;
+            footO2.style.color = (o2Pct !== null && o2Pct < 25) ? 'var(--ed-red)' : 'var(--ed-green)';
+        }
+        setT('varioFootLat', `${curLat.toFixed(4)}°`);
+        setT('varioFootLon', `${curLon.toFixed(4)}°`);
+        dashSetHtmlPreserveScroll(document.getElementById('varioFootTargetSlot'), targetNavHtml);
         return;
     }
 
@@ -2565,8 +2773,9 @@ function updateExobioPanel(payload) {
     const flags2 = Number(st.Flags2 || 0);
 
     const onFoot = (flags2 & 1) !== 0;
-    const inSlv = !onFoot && ((flags2 & 4194304) !== 0);
-    const inSrv = !onFoot && !inSlv && ((flags & 67108864) !== 0);
+    const inMainShip = (flags & 16777216) !== 0;
+    const inSlv = !onFoot && !inMainShip && ((flags2 & 4194304) !== 0);
+    const inSrv = !onFoot && !inMainShip && !inSlv && ((flags & 67108864) !== 0);
     const onSurface = ((flags & 2097152) !== 0) || inSrv || inSlv || onFoot;
 
     if (statusBox) {
@@ -4065,8 +4274,8 @@ function updateDashboardMiniWidgets(payload) {
             if (isLiveSys || locBodyName || (locBodyId !== null && locBodyId !== undefined)) {
                 let mode = 'SHIP';
                 if ((fl2 & 1) !== 0) mode = 'ON FOOT';
-                else if ((fl2 & 4194304) !== 0) mode = 'SLV';
-                else if ((fl1 & 67108864) !== 0) mode = 'SRV';
+                else if ((fl1 & 16777216) === 0 && (fl2 & 4194304) !== 0) mode = 'SLV';
+                else if ((fl1 & 16777216) === 0 && (fl1 & 67108864) !== 0) mode = 'SRV';
                 playerLocation = {
                     bodyId: locBodyId,
                     bodyName: locBodyName,
