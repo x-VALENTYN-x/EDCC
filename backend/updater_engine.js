@@ -10,7 +10,7 @@ const https = require('https');
 
 const { loadAppConfig, saveAppConfig } = require('./storage');
 
-const DEFAULT_VERSION = '0.9.0-alpha.2';
+const DEFAULT_VERSION = '0.9.0-beta.1';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 let electronAutoUpdater = null;
@@ -82,7 +82,7 @@ function getUpdaterConfig() {
   };
 }
 
-// Strict SemVer comparison supporting prerelease tags (e.g., 0.9.0-alpha.2 < 0.9.0-alpha.2 < 0.9.0-beta.1 < 0.9.0)
+// Strict SemVer comparison supporting prerelease tags (e.g., 0.9.0-beta.1 < 0.9.0-beta.1 < 0.9.0-beta.1 < 0.9.0)
 function parseSemver(ver) {
   const clean = String(ver || '').trim().replace(/^v/i, '');
   const [corePart, prePart] = clean.split('-', 2);

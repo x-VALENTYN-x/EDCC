@@ -420,6 +420,7 @@ function renderCommandGuideView(content) {
       </div>
       <div class="subnav-actions-group">
         <input id="guideSearchInput" type="text" value="${guideEsc(window.commandGuideSearchQuery)}" placeholder="Search features, icons, shortcuts..." oninput="setCommandGuideSearch(this.value)" style="width:240px; padding:3px 8px; font-family:monospace; font-size:11px;">
+        <button type="button" class="btn btn-outline btn-small" style="border-color:var(--ed-highlight); color:var(--ed-highlight);" onclick="if(typeof exportCommandCenterDebugLog==='function') exportCommandCenterDebugLog(this)" title="Download a privacy-sanitized diagnostic report (.txt) for bug reports">↓ EXPORT DEBUG LOG</button>
         <button type="button" class="btn btn-outline btn-small" onclick="returnFromCommandGuide()">← RETURN</button>
       </div>
     `);

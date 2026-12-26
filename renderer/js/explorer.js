@@ -1566,6 +1566,11 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
                     : ` · <b style="color:${chanceCol}; font-family:monospace;" title="Estimated match probability based on planet class, atmosphere, temperature, gravity and volcanism">${chancePct}% chance</b>`)
                 : '';
 
+            const spEnc = expEncAttr(item.species || '');
+            const gnEnc = expEncAttr(item.genus || '');
+            const loreBtn = itemDone
+                ? `<button type="button" data-covas-btn="1" class="btn btn-outline btn-small" style="padding:1px 6px; font-size:9.5px; line-height:1.2; border-color:var(--ed-orange); color:var(--ed-orange); background:color-mix(in srgb, var(--ed-orange) 12%, transparent); display:inline-flex; align-items:center; gap:3px; font-weight:bold; flex-shrink:0;" onclick="event.stopPropagation(); if(typeof speakExobioLore==='function') speakExobioLore(decodeURIComponent('${spEnc}'), decodeURIComponent('${gnEnc}'));" title="COVAS Bio-Lore: ${expEsc(item.species)}">${expIcon('audio', '', 'margin-right:0;')}<span>LORE</span></button>`
+                : '';
             return `
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:6px 8px; background:rgba(0,0,0,0.45); border-left:3px solid ${itemDone ? 'var(--ed-green)' : (itemSampling ? 'var(--ed-highlight)' : (isProbable ? chanceCol : 'var(--ed-border)'))};">
                     <div style="min-width:0; flex:1;">
@@ -1577,9 +1582,12 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
                             · Base: ${expFmtCR(item.baseValue)}${probChanceInline}
                         </div>
                     </div>
-                    <div style="text-align:right; flex-shrink:0;">
-                        <div>${renderThreePips(item.samples, itemDone)}</div>
-                        <div style="font-size:11.5px; font-weight:bold; color:${noFootBlock ? '#7789a0' : (itemDone ? 'var(--ed-green)' : 'var(--ed-orange)')}; ${noFootBlock ? 'text-decoration:line-through;' : ''} margin-top:4px;">${expFmtCR(noFootBlock ? item.baseValue : item.effectiveValue)} CR</div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+                        ${loreBtn}
+                        <div style="text-align:right;">
+                            <div>${renderThreePips(item.samples, itemDone)}</div>
+                            <div style="font-size:11.5px; font-weight:bold; color:${noFootBlock ? '#7789a0' : (itemDone ? 'var(--ed-green)' : 'var(--ed-orange)')}; ${noFootBlock ? 'text-decoration:line-through;' : ''} margin-top:4px;">${expFmtCR(noFootBlock ? item.baseValue : item.effectiveValue)} CR</div>
+                        </div>
                     </div>
                 </div>
             `;
@@ -1609,7 +1617,11 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
         `;
     }).join('');
 
-    box.innerHTML = liveDistHtml + cardsHtml;
+    const nextExoHtml = liveDistHtml + cardsHtml;
+    if (box.dataset.lastRenderHtml !== nextExoHtml) {
+        box.innerHTML = nextExoHtml;
+        box.dataset.lastRenderHtml = nextExoHtml;
+    }
 
     if (scrollToBody && focusBodyId !== null && focusBodyId !== undefined) {
         const cardEl = document.getElementById(`bioCard_${focusBodyId}`);
@@ -2113,9 +2125,12 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
             <div style="margin-top:8px; padding-top:6px; border-top:1px dashed var(--ed-border); font-family:monospace; font-size:11.5px;">
                 <div style="color:var(--ed-green); font-weight:bold; margin-bottom:4px;">${label}</div>
                 ${listToShow.map(o => `
-                    <div style="display:flex; justify-content:space-between; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
-                        <span style="color:#e2f5e8;">${expEsc(o.species)} <span style="color:#8fa3bc;">(${expEsc(o.bodyName || '')})</span></span>
-                        <span style="color:var(--ed-green); font-weight:bold;">${expFmtCR(o.effectiveValue || o.baseValue)} CR</span>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
+                        <span style="color:#e2f5e8; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${expEsc(o.species)} <span style="color:#8fa3bc;">(${expEsc(o.bodyName || '')})</span></span>
+                        <span style="display:inline-flex; align-items:center; gap:6px; flex-shrink:0;">
+                            <button type="button" data-covas-btn="1" class="btn btn-outline btn-small" style="padding:1px 5px; font-size:9px; line-height:1.15; border-color:var(--ed-orange); color:var(--ed-orange); background:color-mix(in srgb, var(--ed-orange) 12%, transparent); display:inline-flex; align-items:center; gap:2px;" onclick="event.stopPropagation(); if(typeof speakExobioLore==='function') speakExobioLore(decodeURIComponent('${expEncAttr(o.species || '')}'), decodeURIComponent('${expEncAttr(o.genus || '')}'));" title="COVAS Bio-Lore: ${expEsc(o.species)}">${expIcon('audio', '', 'margin-right:0;')}<span>LORE</span></button>
+                            <span style="color:var(--ed-green); font-weight:bold;">${expFmtCR(o.effectiveValue || o.baseValue)} CR</span>
+                        </span>
                     </div>
                 `).join('')}
             </div>

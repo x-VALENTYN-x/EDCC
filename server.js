@@ -5,6 +5,7 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
@@ -104,12 +105,165 @@ let activeServerHost = DEFAULT_HOST;
 let activeServerPort = DEFAULT_PORT;
 let runtimeHooks = {
   isElectron: false,
-  appVersion: '0.9.0-alpha.2',
+  appVersion: '0.9.0-beta.1',
   onShutdown: null,
   onToggleFullscreen: null,
   onSaveWindowPrefs: null,
   onClipboard: null
 };
+
+function sanitizeDebugString(input) {
+  let out = String(input ?? '');
+  if (!out) return out;
+  try {
+    const jDir = getJournalDir();
+    if (jDir) out = out.split(jDir).join("<JOURNAL_DIR>");
+  } catch (e) {}
+  if (USERDATA_DIR) out = out.split(USERDATA_DIR).join("<USERDATA_DIR>");
+  try {
+    const home = os.homedir();
+    if (home && home.length >= 3) {
+      out = out.split(home).join(`<USERPROFILE>`);
+    }
+  } catch (e) {}
+  out = out.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, "<USERPROFILE>");
+  return out;
+}
+
+function installServerDebugCapture() {
+  if (global._edServerDebugCaptureReady) return;
+  global._edServerDebugCaptureReady = true;
+  global._edServerDebugLogs = global._edServerDebugLogs || [];
+  const pushEntry = (level, args) => {
+    try {
+      const msg = args.map(a => (a instanceof Error ? (a.stack || a.message) : (typeof a === "object" ? JSON.stringify(a) : String(a)))).join(" ");
+      global._edServerDebugLogs.push({ ts: new Date().toISOString(), level, message: sanitizeDebugString(msg).slice(0, 600) });
+      if (global._edServerDebugLogs.length > 50) global._edServerDebugLogs.shift();
+    } catch (e) {}
+  };
+  const origErr = console.error.bind(console);
+  const origWarn = console.warn.bind(console);
+  console.error = (...args) => { pushEntry("ERROR", args); return origErr(...args); };
+  console.warn = (...args) => { pushEntry("WARN", args); return origWarn(...args); };
+  process.on("unhandledRejection", (reason) => { pushEntry("REJECTION", [reason]); });
+}
+installServerDebugCapture();
+
+function buildServerDebugReport() {
+  const jDir = getJournalDir();
+  const jExists = fs.existsSync(jDir);
+  const jFiles = jExists ? getSortedJournalFiles() : [];
+  let latestJournalName = "";
+  let latestJournalSizeKB = 0;
+  if (jFiles.length > 0) {
+    const cands = [jFiles[0], jFiles[jFiles.length - 1]];
+    let bestMt = -1;
+    cands.forEach(c => {
+      try {
+        const rawC = typeof c === `string` ? c : (c ? (c.fullPath ? c.fullPath : (c.path ? c.path : (c.file ? c.file : (c.name ? c.name : ``)))) : ``); if (!rawC) return; const fullJ = path.isAbsolute(rawC) ? rawC : path.join(jDir, rawC);
+        if (fs.existsSync(fullJ)) {
+          const st = fs.statSync(fullJ);
+          if (st.mtimeMs > bestMt) {
+            bestMt = st.mtimeMs;
+            latestJournalName = path.basename(fullJ);
+            latestJournalSizeKB = Math.round((st.size / 1024) * 10) / 10;
+          }
+        }
+      } catch (e) {}
+    });
+  }
+  let statusJsonExists = false;
+  let statusJsonAgeSec = null;
+  try {
+    const stPath = path.join(jDir, "Status.json");
+    if (fs.existsSync(stPath)) {
+      statusJsonExists = true;
+      statusJsonAgeSec = Math.max(0, Math.round((Date.now() - fs.statSync(stPath).mtimeMs) / 1000));
+    }
+  } catch (e) {}
+  let ttsDiskCacheFiles = 0;
+  try {
+    const ttsDir = path.join(USERDATA_DIR, "tts_cache");
+    if (fs.existsSync(ttsDir)) {
+      ttsDiskCacheFiles = fs.readdirSync(ttsDir).filter(f => f.endsWith(".mp3")).length;
+    }
+  } catch (e) {}
+  const ec = getExplorerCache() || {};
+  const fc = getFleetCache() || {};
+  const upd = getUpdaterState() || {};
+  let telemetryHealth = { ok: false };
+  try {
+    const tp = buildTelemetryPayload() || {};
+    const st = tp.status || {};
+    const jn = tp.journal || {};
+    const ex = tp.explorer || {};
+    const bodies = Array.isArray(ex.bodies) ? ex.bodies : [];
+    telemetryHealth = {
+      ok: true,
+      hasStatus: Object.keys(st).length > 0,
+      statusFlags: Number(st.Flags || 0),
+      statusFlags2: Number(st.Flags2 || 0),
+      hasFuelReading: !!(st.Fuel && st.Fuel.FuelMain !== undefined),
+      shipModel: jn.shipModel || "unknown",
+      isDocked: !!jn.isDocked,
+      activeMissions: Number(jn.activeMissionCount || 0),
+      systemBodyCount: Number(ex.bodyCount || 0),
+      discoveredBodies: bodies.length,
+      bioBodies: bodies.filter(b => Number(b.bioSignals || 0) > 0).length,
+      activeOrganics: Array.isArray(ex.organics?.active) ? ex.organics.active.length : 0,
+      spaceSignals: Array.isArray(ex.signals) ? ex.signals.length : 0
+    };
+  } catch (err) {
+    telemetryHealth = { ok: false, error: sanitizeDebugString(err && err.message ? err.message : String(err)) };
+  }
+  return {
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    app: {
+      version: runtimeHooks.appVersion || "0.9.0-beta.1",
+      mode: runtimeHooks.isElectron ? "Electron Desktop App" : "Standalone Node Server",
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      nodeVersion: process.version,
+      electronVersion: process.versions.electron || null,
+      uptimeSec: Math.round(process.uptime())
+    },
+    pathsAndFiles: {
+      journalDirExists: jExists,
+      journalFileCount: jFiles.length,
+      latestJournalFile: latestJournalName || null,
+      latestJournalSizeKB,
+      statusJsonExists,
+      statusJsonAgeSec,
+      storageFileExists: fs.existsSync(STORAGE_FILE),
+      explorerCacheExists: fs.existsSync(EXPLORER_CACHE_FILE),
+      fleetCacheExists: fs.existsSync(FLEET_CACHE_FILE),
+      ttsDiskCacheFiles
+    },
+    caches: {
+      explorerSystems: Object.keys(ec.systems || {}).length,
+      explorerProcessedFiles: Object.keys(ec.processedFiles || {}).length,
+      ledgerVersion: getLedgerVersion(),
+      fleetShips: getOwnedFleetList().length,
+      activeShipId: fc.activeShipId ?? null
+    },
+    updater: {
+      status: upd.status || "idle",
+      currentVersion: upd.currentVersion || "",
+      latestVersion: upd.latestVersion || "",
+      mode: upd.mode || "",
+      canAutoInstall: !!upd.canAutoInstall,
+      repo: upd.repo || "",
+      autoCheck: !!upd.autoCheck,
+      allowPrerelease: !!upd.allowPrerelease,
+      lastCheckedAt: upd.lastCheckedAt || "",
+      error: sanitizeDebugString(upd.error || "")
+    },
+    telemetryHealth,
+    recentServerLogs: Array.isArray(global._edServerDebugLogs) ? global._edServerDebugLogs.slice(-40) : []
+  };
+}
 
 function flushAllCaches() {
   try { flushExplorerCacheNow(); } catch (e) {}
@@ -505,7 +659,7 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
     res.end(JSON.stringify({
       ok: true,
       isElectron: !!runtimeHooks.isElectron,
-      version: runtimeHooks.appVersion || '0.9.0-alpha.2',
+      version: runtimeHooks.appVersion || '0.9.0-beta.1',
       host: activeServerHost,
       port: activeServerPort,
       userDataDir: USERDATA_DIR,
@@ -517,10 +671,23 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
     return;
   }
 
+  // CC-16: Privacy-Safe Debug Diagnostic Report API
+  if (cleanUrl === '/api/debug/report' && req.method === 'GET') {
+    try {
+      const report = buildServerDebugReport();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(report));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: sanitizeDebugString(err && err.message ? err.message : String(err)) }));
+    }
+    return;
+  }
+
   // CC-14: First-Run Setup Wizard APIs
   if (cleanUrl === '/api/setup/status' && req.method === 'GET') {
     try {
-      const info = getSetupStatus({ isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-alpha.2' });
+      const info = getSetupStatus({ isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-beta.1' });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(info));
     } catch (err) {
@@ -578,7 +745,7 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
       }
       try {
         const result = completeSetup(payload || {}, {
-          runtimeInfo: { isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-alpha.2' },
+          runtimeInfo: { isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-beta.1' },
           invalidateJournalCache,
           syncAllHistoricalJournals,
           syncAllFleetJournals
@@ -994,7 +1161,7 @@ function startServer(options = {}) {
 
   runtimeHooks = {
     isElectron: !!options.isElectron,
-    appVersion: options.appVersion || '0.9.0-alpha.2',
+    appVersion: options.appVersion || '0.9.0-beta.1',
     onShutdown: typeof options.onShutdown === 'function' ? options.onShutdown : null,
     onToggleFullscreen: typeof options.onToggleFullscreen === 'function' ? options.onToggleFullscreen : null,
     onSaveWindowPrefs: typeof options.onSaveWindowPrefs === 'function' ? options.onSaveWindowPrefs : null,

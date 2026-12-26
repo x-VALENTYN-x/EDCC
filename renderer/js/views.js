@@ -2918,6 +2918,11 @@ function updateExobioPanel(payload) {
                         ? ` · <b style="color:var(--ed-green);" title="Guaranteed by elimination">100%</b>`
                         : ` · <span style="color:${chVal >= 75 ? 'var(--ed-green)' : (chVal >= 50 ? 'var(--ed-highlight)' : 'var(--ed-orange)')};">${chVal}%</span>`)
                     : '';
+                const spEnc = encodeURIComponent(String(item.species || '')).replace(/'/g, '%27');
+                const gnEnc = encodeURIComponent(String(item.genus || '')).replace(/'/g, '%27');
+                const loreBtn = itemDone
+                    ? `<button type="button" data-covas-btn="1" class="btn btn-outline btn-small" style="padding:1px 5px; font-size:9px; line-height:1.15; border-color:var(--ed-orange); color:var(--ed-orange); background:color-mix(in srgb, var(--ed-orange) 12%, transparent); display:inline-flex; align-items:center; gap:2px; flex-shrink:0;" onclick="event.stopPropagation(); if(typeof speakExobioLore==='function') speakExobioLore(decodeURIComponent('${spEnc}'), decodeURIComponent('${gnEnc}'));" title="COVAS Bio-Lore: ${dashEsc(item.species)}">${dashIcon('audio', '', 'margin-right:0;')}</button>`
+                    : '';
                 return `
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,0,0,0.42); border-left:2px solid ${itemDone ? 'var(--ed-green)' : (itemSampling ? 'var(--ed-highlight)' : 'var(--ed-border)')};">
                         <div style="min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
@@ -2925,7 +2930,8 @@ function updateExobioPanel(payload) {
                             <span style="color:${itemDone ? 'var(--ed-green)' : '#eef4fb'}; font-weight:bold; font-size:11px;">${dashEsc(item.species)}</span>
                             <span style="color:#8fa3bc; font-size:10px;">${distTxt}${chTxt}</span>
                         </div>
-                        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                        <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                            ${loreBtn}
                             <div>${dashRenderBioThreePips(item.samples, itemDone)}</div>
                             <span style="color:${noFootBlock ? '#7789a0' : (itemDone ? 'var(--ed-green)' : 'var(--ed-orange)')}; ${noFootBlock ? 'text-decoration:line-through;' : ''} font-weight:bold; font-size:10.5px; min-width:44px; text-align:right;">${dashFmtCR(noFootBlock ? item.baseValue : (item.effectiveValue || item.baseValue))}</span>
                         </div>

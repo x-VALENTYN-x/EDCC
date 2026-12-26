@@ -688,7 +688,7 @@ function injectCovasWaveStylesOnce() {
     .covas-wave-svg {
       display: inline-block;
       vertical-align: middle;
-      overflow: visible;
+      overflow: hidden;
       flex-shrink: 0;
     }
     .covas-wave-bar {
@@ -698,6 +698,10 @@ function injectCovasWaveStylesOnce() {
       animation-delay: var(--cw-del, 0s);
     }
     .covas-btn-speaking {
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 4px !important;
       border-color: var(--ed-highlight, #00d1ff) !important;
       color: #ffffff !important;
       background: linear-gradient(90deg, rgba(0, 209, 255, 0.22), rgba(255, 113, 0, 0.20)) !important;
@@ -707,15 +711,13 @@ function injectCovasWaveStylesOnce() {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 12px;
-      height: 12px;
+      width: 11px;
+      height: 11px;
       border-radius: 2px;
       background: rgba(255, 68, 68, 0.22);
-      border: 1px solid rgba(255, 85, 85, 0.75);
+      border: 1px solid rgba(255, 85, 85, 0.78);
       color: #ff6666;
-      font-size: 8px;
-      line-height: 1;
-      margin-left: 3px;
+      margin-left: 0;
       flex-shrink: 0;
     }
     .covas-global-pill {
@@ -765,10 +767,12 @@ function injectCovasWaveStylesOnce() {
 function buildCovasWaveSvgHtml(barCount = 11, heightPx = 14) {
   const heights = barCount >= 13
     ? [0.34, 0.56, 0.44, 0.76, 0.62, 0.92, 1.0, 0.88, 0.64, 0.78, 0.46, 0.58, 0.34]
-    : [0.36, 0.62, 0.48, 0.86, 0.68, 1.0, 0.72, 0.88, 0.50, 0.64, 0.36];
+    : (barCount <= 5
+        ? [0.42, 0.82, 1.0, 0.76, 0.40]
+        : [0.36, 0.62, 0.48, 0.86, 0.68, 1.0, 0.72, 0.88, 0.50, 0.64, 0.36]);
   const durs = [0.68, 0.54, 0.82, 0.48, 0.74, 0.44, 0.62, 0.52, 0.78, 0.58, 0.70, 0.50, 0.66];
   const dels = [-0.10, -0.34, -0.18, -0.46, -0.06, -0.28, -0.52, -0.16, -0.40, -0.22, -0.08, -0.36, -0.20];
-  const w = barCount * 3.1;
+  const w = heights.length * 3.1;
   const h = heightPx;
   const mid = h * 0.5;
   let rects = '';
@@ -793,7 +797,7 @@ function isCovasTriggerButton(btn) {
   if (!btn || btn.tagName !== 'BUTTON') return false;
   if (btn.id === 'miniExpScanAdviceBtn' || btn.dataset.covasBtn) return true;
   const oc = String(btn.getAttribute('onclick') || '');
-  return /speakSystemScanAdvice|expSpeakSystem|expSpeakSelectedBody|speakStationSummary|speakBeltSummary|speakActiveRecordHoloBriefing|speakSelectedCosmicEventBriefing|testCovasV2Sample|testCovasTrigger/.test(oc);
+  return /speakSystemScanAdvice|expSpeakSystem|expSpeakSelectedBody|speakStationSummary|speakBeltSummary|speakExobioLore|speakActiveRecordHoloBriefing|speakSelectedCosmicEventBriefing|testCovasV2Sample|testCovasTrigger/.test(oc);
 }
 
 function ensureGlobalCovasTopbarPill() {
@@ -907,7 +911,7 @@ function syncCovasSpeakingUi() {
     btn.dataset.covasOrigTitle = btn.title || '';
     const isTiny = btn.offsetWidth > 0 && btn.offsetWidth < 46;
     const waveHtml = isTiny ? buildCovasWaveSvgHtml(5, 11) : buildCovasWaveSvgHtml(11, 13);
-    btn.innerHTML = `${waveHtml}<span class="covas-stop-glyph" title="Stop COVAS">■</span>`;
+    btn.innerHTML = `${waveHtml}<span class="covas-stop-glyph" title="Stop COVAS"><svg width="5" height="5" viewBox="0 0 5 5" aria-hidden="true"><rect width="5" height="5" rx="0.6" fill="currentColor"/></svg></span>`;
     btn.title = 'COVAS is speaking — click to STOP';
     btn.classList.add('covas-btn-speaking');
   }
@@ -3692,11 +3696,58 @@ function speakBeltSummary(beltObj, hostStar = null, sysCtx = null) {
   covasSpeakNow(parts.join(' '), 'info');
 }
 
+const COVAS_EXOBIO_GENUS_LORE = {
+  aleoida: 'Aleoida are hardy vascular organisms with splayed, petal-like fronds that capture faint solar radiation across tenuous atmospheres.',
+  bacterium: 'Bacterium form dense colonial mats directly across planetary regolith, metabolizing trace atmospheric gases or volcanic minerals.',
+  cactoida: 'Cactoida are thick-skinned succulent exoflora adapted to retain internal moisture across arid, high-radiation terrain.',
+  clypeus: 'Clypeus feature broad, shield-shaped canopies engineered to collect atmospheric humidity and shield their central stalks from stellar radiation.',
+  concha: 'Concha grow in rugged, shell-like casings anchored in rocky valleys, unfurling delicate inner membranes to absorb nutrients.',
+  electricae: 'Electricae are rare bioluminescent organisms that harvest energy from intense stellar winds and high-energy radiation around luminous stars.',
+  fonticulua: 'Fonticulua thrive on frigid icy worlds, drawing trace volatiles through porous dome structures that vent excess gases into thin atmospheres.',
+  frutexa: 'Frutexa are low-lying, multi-branched shrub organisms that anchor into rough rocky ridges and hillsides.',
+  fumerola: 'Fumerola are extremophile flora clustered tightly around active volcanic vents, thriving on superheated geothermal emissions.',
+  fungoida: 'Fungoida are tough, fungal-like organisms favoring rugged mountain slopes and high-elevation rock formations.',
+  osseus: 'Osseus form calcified, bone-like exoskeletons that withstand harsh surface conditions on rocky terrains.',
+  recepta: 'Recepta are large, cup-shaped atmospheric organisms that filter airborne particulates and moisture across high-pressure or sulphur-rich worlds.',
+  stratum: 'Stratum develop thick, layered organic plates across flat sedimentary plains, prized by Vista Genomics for their resilient cellular structure.',
+  tubus: 'Tubus grow as tall, hollow chimney-like columns across flat terrain, regulating internal heat and dispersing spores on tenuous winds.',
+  tussock: 'Tussock form dense clusters of fibrous grass-like blades that spread across wide flatlands in thin atmospheres.',
+  anemone: 'Luteolum and Bioluminescent Anemones are vacuum-hardy organisms found near luminous stars, absorbing high-energy radiation directly.',
+  'brain tree': 'Brain Trees are ancient, Guardian-associated neural flora that produce mineral-rich growths across volcanic surfaces.',
+  'bark mound': 'Bark Mounds are resilient biological formations clustered around geothermal vents in nebula regions.'
+};
+
+function speakExobioLore(species, genus = '') {
+  const sp = String(species || '').trim();
+  const gn = String(genus || '').trim();
+  if (!sp && !gn) {
+    covasSpeakNow('No biological specimen selected.', 'warn');
+    return;
+  }
+  const displayName = sp || gn;
+  const L = window.EDCodexLore || null;
+  let loreSpeech = '';
+  if (L && typeof L.getExobioLore === 'function') {
+    const entry = L.getExobioLore(sp, gn);
+    if (entry) loreSpeech = String(entry.speech || entry.summary || '').trim();
+  }
+  if (!loreSpeech) {
+    const lookup = `${gn} ${sp}`.toLowerCase();
+    const matchKey = Object.keys(COVAS_EXOBIO_GENUS_LORE).find(k => lookup.includes(k));
+    if (matchKey) loreSpeech = COVAS_EXOBIO_GENUS_LORE[matchKey];
+  }
+  const msg = loreSpeech
+    ? `Codex analysis for ${displayName}. ${loreSpeech}`
+    : `Codex analysis for ${displayName}. Complete genetic profile verified and archived for Vista Genomics.`;
+  covasSpeakNow(msg, 'info');
+}
+
 window.speakSystemScanAdvice = speakSystemScanAdvice;
 window.speakSystemSummary = speakSystemSummary;
 window.speakBodySummary = speakBodySummary;
 window.speakStationSummary = speakStationSummary;
 window.speakBeltSummary = speakBeltSummary;
+window.speakExobioLore = speakExobioLore;
 window.runCovasV3Engine = runCovasV3Engine;
 window.covasSpeak = covasSpeak;
 window.covasSpeakNow = covasSpeakNow;

@@ -574,6 +574,20 @@ function buildSystemSettingsHtml() {
       </div>
       ${typeof window.buildUpdaterSettingsCardHtml === 'function' ? window.buildUpdaterSettingsCardHtml() : ''}
       <div style="padding:12px; background:rgba(0,0,0,0.45); border:1px solid var(--ed-border);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+          <div class="settings-section-label" style="margin:0; color:var(--ed-highlight);">
+            DIAGNOSTICS &amp; BUG REPORTING
+          </div>
+          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+            <span id="sysDebugErrBadge" class="ed-badge ${(window._edClientDebugErrors && window._edClientDebugErrors.length > 0) ? 'warn' : 'ok'}" style="font-size:9.5px;">${(window._edClientDebugErrors && window._edClientDebugErrors.length > 0) ? `${window._edClientDebugErrors.length} CLIENT ERR` : '0 CLIENT ERR'}</span>
+            <button type="button" class="btn btn-outline btn-small" style="border-color:var(--ed-highlight); color:var(--ed-highlight);" onclick="exportCommandCenterDebugLog(this)">↓ EXPORT DEBUG LOG</button>
+          </div>
+        </div>
+        <div style="font-family:monospace; font-size:11px; color:#9bb0c9; line-height:1.45;">
+          Downloads a privacy-sanitized diagnostic report (<b>.txt</b>) containing app version, updater state, cache counts, COVAS voice config, telemetry flags, and recent errors. Windows usernames, local file paths, Commander name, and personal bookmarks/notes are automatically excluded.
+        </div>
+      </div>
+      <div style="padding:12px; background:rgba(0,0,0,0.45); border:1px solid var(--ed-border);">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
           <div class="settings-section-label" style="margin:0; color:var(--ed-highlight);">
             SHUTDOWN SEQUENCE (COLD &amp; DARK POWER-DOWN)
@@ -885,6 +899,149 @@ function renderSettingsModalBody() {
     </div>
   `;
 }
+
+// CC-16: Privacy-Safe Client Error Collector & Debug Log Export
+window._edClientDebugErrors = window._edClientDebugErrors || [];
+
+function edSanitizeDebugText(raw) {
+  let s = String(raw ?? '');
+  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, "<USERPROFILE>");
+  s = s.replace(/file:\/\/\/[^\s"')]+/gi, "<LOCAL_FILE>");
+  return s;
+}
+
+if (!window._edClientDebugHooked) {
+  window._edClientDebugHooked = true;
+  const recordClientErr = (kind, msg, src) => {
+    try {
+      window._edClientDebugErrors.push({
+        ts: new Date().toISOString(),
+        kind,
+        message: edSanitizeDebugText(msg).slice(0, 500),
+        source: edSanitizeDebugText(src || "").slice(0, 180)
+      });
+      if (window._edClientDebugErrors.length > 40) window._edClientDebugErrors.shift();
+      const badge = document.getElementById("sysDebugErrBadge");
+      if (badge) {
+        const n = window._edClientDebugErrors.length;
+        badge.className = `ed-badge ${n > 0 ? "warn" : "ok"}`;
+        badge.innerText = `${n} CLIENT ERR`;
+      }
+    } catch (e) {}
+  };
+  window.addEventListener("error", (ev) => {
+    const loc = ev && ev.filename ? `${ev.filename}:${ev.lineno || 0}:${ev.colno || 0}` : "";
+    recordClientErr("ERROR", ev && ev.message ? ev.message : "Script error", loc);
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    const r = ev ? ev.reason : "";
+    const msg = r instanceof Error ? (r.stack || r.message) : String(r || "Unhandled promise rejection");
+    recordClientErr("PROMISE", msg, "");
+  });
+}
+
+async function exportCommandCenterDebugLog(btnEl) {
+  const origText = btnEl ? btnEl.innerText : "";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerText = "⟳ GENERATING...";
+  }
+  try {
+    let backendReport = { ok: false, error: "Backend report unavailable" };
+    try {
+      const res = await fetch("/api/debug/report", { cache: "no-store" });
+      if (res.ok) backendReport = await res.json();
+      else backendReport = { ok: false, httpStatus: res.status };
+    } catch (fetchErr) {
+      backendReport = { ok: false, error: edSanitizeDebugText(fetchErr && fetchErr.message ? fetchErr.message : String(fetchErr)) };
+    }
+
+    const storageSummary = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !/^ed_/i.test(k)) continue;
+        const v = localStorage.getItem(k) || "";
+        storageSummary[k] = `${v.length} chars`;
+      }
+    } catch (e) {}
+
+    let covasInfo = null;
+    try {
+      const rawC = JSON.parse(localStorage.getItem("ed_covas_v2") || "null");
+      if (rawC && typeof rawC === "object") {
+        const evObj = rawC.events || {};
+        covasInfo = {
+          enabled: rawC.enabled !== false,
+          voiceName: rawC.voiceName || "(default)",
+          rate: rawC.rate ?? 1.02,
+          pitch: rawC.pitch ?? 1.0,
+          volume: rawC.volume ?? 0.9,
+          activeProfile: rawC.activeProfile || "default",
+          includeCodexLore: rawC.includeCodexLore !== false,
+          armedTriggers: Object.values(evObj).filter(Boolean).length,
+          totalTriggers: Object.keys(evObj).length
+        };
+      }
+    } catch (e) {}
+
+    const clientReport = {
+      exportedAt: new Date().toISOString(),
+      viewport: `${window.innerWidth}x${window.innerHeight}`,
+      screen: window.screen ? `${window.screen.width}x${window.screen.height}` : "unknown",
+      devicePixelRatio: Number(window.devicePixelRatio || 1),
+      activeView: window.currentActiveView || "unknown",
+      explorerMode: window.explorerMainMode || "live",
+      activeFlightMode: (() => { try { return localStorage.getItem("ed_dash_active_flight_mode") || "default"; } catch (e) { return "default"; } })(),
+      theme: `${edSettings.theme}/${edSettings.subtheme}`,
+      bgPattern: edSettings.bgPattern,
+      shutdownMode: edSettings.shutdownMode,
+      covas: covasInfo,
+      localStorageKeys: storageSummary,
+      clientErrors: (window._edClientDebugErrors || []).slice(-40)
+    };
+
+    const lines = [
+      "============================================================",
+      " ELITE DANGEROUS COMMAND CENTER — SANITIZED DEBUG REPORT",
+      "============================================================",
+      `Generated: ${new Date().toISOString()}`,
+      `App Version: ${backendReport?.app?.version || "unknown"} (${backendReport?.app?.mode || "unknown"})`,
+      "Privacy: Windows usernames, local paths, CMDR name & notes omitted.",
+      "",
+      "--- BACKEND & TELEMETRY DIAGNOSTICS ---",
+      JSON.stringify(backendReport, null, 2),
+      "",
+      "--- FRONTEND & CLIENT DIAGNOSTICS ---",
+      JSON.stringify(clientReport, null, 2),
+      ""
+    ];
+
+    const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
+    const fileName = `EDCC-Debug-Log-${stamp}.txt`;
+    const blob = new Blob([lines.join("\r\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+    if (btnEl) {
+      btnEl.innerText = "✓ EXPORTED";
+      setTimeout(() => { btnEl.disabled = false; btnEl.innerText = origText; }, 2200);
+    }
+  } catch (err) {
+    console.error("[DEBUG EXPORT] Failed:", err);
+    if (btnEl) {
+      btnEl.innerText = "✕ EXPORT FAILED";
+      setTimeout(() => { btnEl.disabled = false; btnEl.innerText = origText; }, 2200);
+    }
+  }
+}
+window.exportCommandCenterDebugLog = exportCommandCenterDebugLog;
 
 // Apply theme, brightness & background pattern immediately on load (no redundant storage POSTs)
 applyTheme(edSettings.theme, edSettings.subtheme, false);
