@@ -6219,12 +6219,12 @@
         }
 
         // Large, human-readable top-right EXOBIOLOGY DNA helix + signal count pill (uniform with Exobiology & Cartography!)
-        drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen, noFootBlock = false) {
+        drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen, noFootBlock = false, nightSideOnly = false) {
             if (!bioCnt || bioCnt <= 0) return;
-            const col = noFootBlock ? '#ff5a5f' : (allBioDone ? '#7fd8a4' : (isHighBio ? '#ffd166' : themeGreen));
+            const col = noFootBlock ? '#ff5a5f' : (allBioDone ? '#7fd8a4' : (nightSideOnly ? '#ffcc00' : (isHighBio ? '#ffd166' : themeGreen)));
             const bx = sx + Math.max(sr * 0.76, 8) + 6;
             const by = sy - Math.max(sr * 0.76, 8) - 6;
-            const countTxt = noFootBlock ? `${bioCnt}✕` : (allBioDone ? '✓' : String(bioCnt));
+            const countTxt = noFootBlock ? `${bioCnt}✕` : (allBioDone ? '✓' : (nightSideOnly ? `${bioCnt}◐` : String(bioCnt)));
 
             ctx.save();
             ctx.font = 'bold 12px monospace';
@@ -6276,11 +6276,9 @@
             let label = '';
             if (hs.length > 0) {
                 const totalHs = hs.reduce((s, h) => s + Number(h.count || 1), 0);
-                const top = hs.slice().sort((a, b) => Number(b.count || 1) - Number(a.count || 1))[0];
-                const shortName = String(top?.name || 'HOT').replace(/Low Temperature Diamonds/i, 'LTD').slice(0, 6).toUpperCase();
-                label = hs.length === 1 ? `${shortName}×${totalHs}` : `HS:${totalHs}`;
+                label = `${totalHs}★`;
             } else if (mineSig > 0) {
-                label = `MINE:${mineSig}`;
+                label = String(mineSig);
             } else {
                 const rCls = rings.some(r => /metallic/i.test(String(r.ringClass || ''))) ? 'MET' : (rings.some(r => /icy/i.test(String(r.ringClass || ''))) ? 'ICY' : 'MR');
                 label = rCls;
@@ -6291,10 +6289,10 @@
             const by = sy - Math.max(sr * 0.76, 8) - 6;
 
             ctx.save();
-            ctx.font = 'bold 10.5px monospace';
+            ctx.font = 'bold 11px monospace';
             const tw = ctx.measureText(label).width;
             const icoW = 12;
-            const pillW = icoW + tw + 11;
+            const pillW = Math.max(28, icoW + tw + 9);
             const pillH = 18;
             const px = bx - pillW + 3;
             const py = by - pillH * 0.5;
@@ -6318,11 +6316,11 @@
         }
 
         // Large, readable SCAN (needs DSS mapping) or DSS ✓ (already mapped) badge
-        drawBodyScanBadge(ctx, sx, sy, sr, kind, hasBioBadge, themeOrange, themeCyan) {
+        drawBodyScanBadge(ctx, sx, sy, sr, kind, hasBioBadge, themeOrange, themeCyan, nightSideBio = false) {
             if (!kind) return;
             const isNeed = kind === 'scan';
-            const txt = isNeed ? 'SCAN' : 'DSS ✓';
-            const col = isNeed ? themeOrange : themeCyan;
+            const txt = isNeed ? (nightSideBio ? 'SCAN ◐' : 'SCAN') : (nightSideBio ? 'DSS ✓ ◐' : 'DSS ✓');
+            const col = nightSideBio ? '#ffcc00' : (isNeed ? themeOrange : themeCyan);
             // Place cleanly bottom-right (or top-right if no BIO badge present) so badges never collide
             const bx = sx + Math.max(sr * 0.76, 8) + 6;
             const by = hasBioBadge
@@ -6472,17 +6470,19 @@
             const isHighBio = !!(b.scanAdvice && b.scanAdvice.highBio) || (bioCnt > 0 && Number(b.estBioValue || 0) >= 10000000);
             const allBioDone = !!(b.bioProgress && b.bioProgress.total > 0 && b.bioProgress.complete);
             const noFootMap = !node.isStar && !!b.landable && (b.disembarkBlocked !== undefined ? !!b.disembarkBlocked : Number(b.gravityG || 0) >= 2.7);
+            const nightSideMap = !node.isStar && !!b.landable && !noFootMap && (b.nightSideRequired !== undefined ? !!b.nightSideRequired : Number(b.tempK || 0) > 800);
             const showBioNow = this.overlays.bio && bioCnt > 0 && sr >= 3.5;
             if (showBioNow) {
-                this.drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen, noFootMap);
+                this.drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen, noFootMap, nightSideMap);
             }
             let showScanNow = false;
             if (this.overlays.scan && !node.isStar && sr >= 6) {
+                const nightBioScan = nightSideMap && bioCnt > 0 && !allBioDone;
                 if (b.scanAdvice && b.scanAdvice.needsMap && !b.mappedByCmdr) {
-                    this.drawBodyScanBadge(ctx, sx, sy, sr, 'scan', showBioNow, themeOrange, themeCyan);
+                    this.drawBodyScanBadge(ctx, sx, sy, sr, 'scan', showBioNow, themeOrange, themeCyan, nightBioScan);
                     showScanNow = true;
                 } else if (b.mappedByCmdr && (sr >= 8 || isSel || isHov)) {
-                    this.drawBodyScanBadge(ctx, sx, sy, sr, 'dss', showBioNow, themeOrange, themeCyan);
+                    this.drawBodyScanBadge(ctx, sx, sy, sr, 'dss', showBioNow, themeOrange, themeCyan, nightBioScan);
                     showScanNow = true;
                 }
             }
@@ -7716,17 +7716,19 @@
             const isHighBio3d = !!(b.scanAdvice && b.scanAdvice.highBio) || (bioCnt > 0 && Number(b.estBioValue || 0) >= 10000000);
             const allBioDone3d = !!(b.bioProgress && b.bioProgress.total > 0 && b.bioProgress.complete);
             const noFoot3d = !node.isStar && !!b.landable && (b.disembarkBlocked !== undefined ? !!b.disembarkBlocked : Number(b.gravityG || 0) >= 2.7);
+            const nightSide3d = !node.isStar && !!b.landable && !noFoot3d && (b.nightSideRequired !== undefined ? !!b.nightSideRequired : Number(b.tempK || 0) > 800);
             const showBio3d = this.overlays.bio && bioCnt > 0 && (screenR >= 2.2 || isSel || isHov);
             if (showBio3d) {
-                this.drawBodyBioBadge(ctx, p.sx, p.sy, screenR, bioCnt, isHighBio3d, allBioDone3d, themeGreen, noFoot3d);
+                this.drawBodyBioBadge(ctx, p.sx, p.sy, screenR, bioCnt, isHighBio3d, allBioDone3d, themeGreen, noFoot3d, nightSide3d);
             }
             let showScan3d = false;
             if (this.overlays.scan && !node.isStar && (screenR >= 4.5 || isSel || isHov)) {
+                const nightBioScan3d = nightSide3d && bioCnt > 0 && !allBioDone3d;
                 if (b.scanAdvice && b.scanAdvice.needsMap && !b.mappedByCmdr) {
-                    this.drawBodyScanBadge(ctx, p.sx, p.sy, screenR, 'scan', showBio3d, themeOrange, themeCyan);
+                    this.drawBodyScanBadge(ctx, p.sx, p.sy, screenR, 'scan', showBio3d, themeOrange, themeCyan, nightBioScan3d);
                     showScan3d = true;
                 } else if (b.mappedByCmdr && (screenR >= 7 || isSel || isHov)) {
-                    this.drawBodyScanBadge(ctx, p.sx, p.sy, screenR, 'dss', showBio3d, themeOrange, themeCyan);
+                    this.drawBodyScanBadge(ctx, p.sx, p.sy, screenR, 'dss', showBio3d, themeOrange, themeCyan, nightBioScan3d);
                     showScan3d = true;
                 }
             }

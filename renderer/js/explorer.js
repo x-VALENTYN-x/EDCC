@@ -427,7 +427,8 @@ function buildBodySignalItemsHtml(b, bp, allBioDone, adv, displayMode, scanSuppr
     if (noFootBlock) {
         items.push(`<span class="exp-sig-pill" style="color:var(--ed-red); border-color:rgba(255,51,51,0.55); background:rgba(255,51,51,0.12);" title="${expEsc(`Cannot disembark on foot (${Number(b.gravityG || 0).toFixed(2)}G >= 2.70G) — SRV Composition Scanner (Codex) only, no Genetic Sampling or First Footfall`)}">NO FOOT</span>`);
     } else if (nightSideOnly) {
-        items.push(`<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10);" title="${expEsc(`Extreme heat (${b.tempK}K > 800K) — Land on the night/shadow side (< 800K local) to disembark on foot`)}">NIGHT SIDE</span>`);
+        const showLabels = (mode === 'svg_label' || mode === 'emoji_label');
+        items.push(`<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10);" title="${expEsc(`Extreme heat (${b.tempK}K > 800K) — Bio/Disembark on night/shadow side only (< 800K local)`)}">${showLabels ? '◐ NIGHT SIDE' : '◐'}</span>`);
     }
 
     if (bp.total > 0) {
@@ -636,11 +637,11 @@ function expBioAccordionKey(sysName, bodyId) {
     return `${String(sysName || '').trim()}|${String(bodyId)}`;
 }
 
-function toggleBioBodyAccordion(bodyId) {
+function toggleBioBodyAccordion(bodyId, curOpen) {
     const liveData = window.latestExplorerData || {};
     const accKey = expBioAccordionKey(liveData.systemName || '', bodyId);
-    const cur = window.explorerExpandedBioBodies[accKey];
-    window.explorerExpandedBioBodies[accKey] = cur === false ? true : false;
+    const cur = curOpen !== undefined ? !!curOpen : (window.explorerExpandedBioBodies[accKey] !== false);
+    window.explorerExpandedBioBodies[accKey] = !cur;
     const bodies = Array.isArray(liveData.bodies) ? liveData.bodies : [];
     renderSystemExobioChecklist(bodies, false);
 }
@@ -1105,6 +1106,21 @@ function updateExplorerLiveUI(explorer) {
         }
     }
 
+    const dssAuto = (typeof window.syncDssBioAutoExpand === 'function')
+        ? window.syncDssBioAutoExpand(sysName, localBodies)
+        : { dssBioBody: null, dssGeoBody: null };
+    if (dssAuto.dssBioBody && window.explorerRightTab !== 'exobio') {
+        window.explorerRightTab = 'exobio';
+        document.querySelectorAll('.exp-right-tab').forEach(btn => btn.classList.toggle('btn-outline', btn.dataset.tab !== 'exobio'));
+        const ep = document.getElementById('expExobioPane'), gp = document.getElementById('expGeoMiningPane'), sp = document.getElementById('expSignalsPane');
+        if (ep) ep.style.display = 'flex'; if (gp) gp.style.display = 'none'; if (sp) sp.style.display = 'none';
+    } else if (dssAuto.dssGeoBody && window.explorerRightTab !== 'geomining') {
+        window.explorerRightTab = 'geomining';
+        document.querySelectorAll('.exp-right-tab').forEach(btn => btn.classList.toggle('btn-outline', btn.dataset.tab !== 'geomining'));
+        const ep = document.getElementById('expExobioPane'), gp = document.getElementById('expGeoMiningPane'), sp = document.getElementById('expSignalsPane');
+        if (ep) ep.style.display = 'none'; if (gp) gp.style.display = 'flex'; if (sp) sp.style.display = 'none';
+    }
+
     renderScanAdviceBanner(bodies, liveData);
     renderLiveBodiesTable(bodies);
     if (window.explorerSelectedLiveBelt && window.explorerSelectedLiveBeltSys === sysName) {
@@ -1112,8 +1128,8 @@ function updateExplorerLiveUI(explorer) {
     } else {
         renderBodyInfoInto('expBodyInfoContent', 'expBodyInfoBadge', bodies, window.explorerSelectedLiveBodyKey, null, sysName);
     }
-    renderSystemExobioChecklist(bodies, false, null);
-    renderSystemGeoMiningPanel(bodies, false, null);
+    renderSystemExobioChecklist(bodies, !!dssAuto.dssBioBody, dssAuto.dssBioBody ? dssAuto.dssBioBody.bodyId : null);
+    renderSystemGeoMiningPanel(bodies, !!dssAuto.dssGeoBody, dssAuto.dssGeoBody ? dssAuto.dssGeoBody.bodyId : null);
 
     const expOrrTitle = document.getElementById('expOrrerySysTitle');
     if (expOrrTitle) expOrrTitle.innerText = sysName && sysName !== 'UNKNOWN SYSTEM' ? `— ${sysName.toUpperCase()}` : '';
@@ -1487,23 +1503,26 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
         const noFootBlock = expIsDisembarkBlocked(b);
         const nightSideOnly = expIsNightSideRequired(b);
         const accKey = expBioAccordionKey(sysName, b.bodyId);
+        const hasActiveSamp = typeof window.edBodyHasActiveBioSample === 'function' ? window.edBodyHasActiveBioSample(b) : (Number(bp.active || 0) > 0);
         const isExpanded = window.explorerExpandedBioBodies[accKey] !== undefined
             ? !!window.explorerExpandedBioBodies[accKey]
-            : (isSelected || (!allDone && !noFootBlock));
+            : (isSelected || hasActiveSamp || (bioBodies.length === 1 && !noFootBlock));
 
         const stageBadge = bp.confirmedByDss
             ? `<span class="exp-sig-pill" style="color:var(--ed-green);">DSS CONFIRMED</span>`
             : `<span class="exp-sig-pill" style="color:var(--ed-highlight);">PROBABLE (FSS)</span>`;
 
+        const nightPill = nightSideOnly
+            ? `<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10);" title="Extreme surface heat (${b.tempK}K > 800K) — Bio/Disembark on night/shadow side only">◐ ${b.tempK}K</span>`
+            : '';
+
         const multBadge = noFootBlock
             ? `<span class="exp-sig-pill" style="color:var(--ed-red); border-color:rgba(255,51,51,0.55); background:rgba(255,51,51,0.12);" title="Cannot disembark on foot (>= 2.70G) — SRV Codex scan only, no Genetic Sampling">NO FOOT (${Number(b.gravityG || 0).toFixed(2)}G)</span>`
-            : (nightSideOnly
-                ? `<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10);" title="Extreme surface temp (> 800K) — Land on night/shadow side to disembark">NIGHT SIDE (${b.tempK}K)</span>`
-                : (has5x
-                    ? (b.footfalledByCmdr
-                        ? `<span class="exp-sig-pill" style="color:var(--ed-green);" title="First Footfall claimed by you — 5x First Logged bonus">${expSigIcon('flag')}<span>5× FIRST</span></span>`
-                        : `<span class="exp-sig-pill" style="color:var(--ed-orange);" title="First Footfall open — 5x First Logged bonus">${expSigIcon('boot')}<span>5× FIRST</span></span>`)
-                    : `<span class="exp-sig-pill" style="color:#9bb0c9;" title="Base 1x payout (populated, already footfalled, or ineligible)">1× BASE</span>`));
+            : (has5x
+                ? (b.footfalledByCmdr
+                    ? `<span class="exp-sig-pill" style="color:var(--ed-green);" title="First Footfall claimed by you — 5x First Logged bonus">${expSigIcon('flag')}<span>5× FIRST</span></span>`
+                    : `<span class="exp-sig-pill" style="color:var(--ed-orange);" title="First Footfall open — 5x First Logged bonus">${expSigIcon('boot')}<span>5× FIRST</span></span>`)
+                : `<span class="exp-sig-pill" style="color:#9bb0c9;" title="Base 1x payout (populated, already footfalled, or ineligible)">1× BASE</span>`);
 
         const surfaceNoticeHtml = noFootBlock
             ? `<div style="padding:5px 8px; background:rgba(255,51,51,0.10); border:1px solid rgba(255,51,51,0.45); border-left:3px solid var(--ed-red); font-family:monospace; font-size:11px; color:#ffb3b3;">CANNOT DISEMBARK ON FOOT (${Number(b.gravityG || 0).toFixed(2)} G &ge; 2.70 G) — Genetic Sampling &amp; First Footfall unavailable. SRV Composition Scanner (Codex) only.</div>`
@@ -1526,7 +1545,7 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
         const itemsHtml = list.map(item => {
             const itemDone = item.state === 'done' || item.samples >= 3;
             const itemSampling = !itemDone && (item.state === 'sampling' || item.samples > 0);
-            const icon = itemDone ? '✓' : (itemSampling ? '◐' : '○');
+            const icon = itemDone ? '✓' : (itemSampling ? '●' : '○');
             const iconColor = itemDone ? 'var(--ed-green)' : (itemSampling ? 'var(--ed-highlight)' : '#8fa3bc');
             const titleColor = itemDone ? 'var(--ed-green)' : '#fff';
 
@@ -1568,11 +1587,12 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
 
         return `
             <div id="bioCard_${expEsc(bodyIdStr)}" style="background:rgba(0,0,0,0.42); border:1px solid ${isSelected ? 'var(--ed-highlight)' : (noFootBlock ? 'rgba(255,51,51,0.45)' : (allDone ? '#264234' : 'var(--ed-border)'))};">
-                <div onclick="toggleBioBodyAccordion('${expEsc(bodyIdStr)}')" style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:8px 10px; cursor:pointer; background:rgba(255,255,255,0.025);">
+                <div onclick="toggleBioBodyAccordion('${expEsc(bodyIdStr)}', ${isExpanded ? 'true' : 'false'})" style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:8px 10px; cursor:pointer; background:rgba(255,255,255,0.025);">
                     <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-width:0;">
                         <span style="color:var(--ed-highlight); font-size:11px;">${isExpanded ? '▼' : '▶'}</span>
                         <span style="color:#fff; font-weight:bold; font-size:13.5px;">${expEsc(bodyLabel)}</span>
                         ${stageBadge}
+                        ${nightPill}
                         ${multBadge}
                     </div>
                     <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
@@ -1944,7 +1964,7 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
             ffLabel = `${expSigIcon('flag')} Claimed by You`;
             ffColor = 'var(--ed-green)';
         } else if (ffEligible && nightSideOnly) {
-            ffLabel = `${expSigIcon('boot')} Night Side Only (> 800K)`;
+            ffLabel = `${expSigIcon('boot')} ◐ Night Side Only (> 800K)`;
             ffColor = 'var(--ed-warning)';
         } else if (ffEligible) {
             ffLabel = `${expSigIcon('boot')} Open (Eligible)`;
@@ -1954,7 +1974,7 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
         if (noFootBlock) {
             statsRows.push(row('On-Foot / Exobio', 'BLOCKED (≥ 2.70G — SRV Codex Only)', 'var(--ed-red)'));
         } else if (nightSideOnly) {
-            statsRows.push(row('On-Foot / Exobio', 'Night Side Only (< 800K Local)', 'var(--ed-warning)'));
+            statsRows.push(row('On-Foot / Exobio', '◐ Night Side Only (< 800K Local)', 'var(--ed-warning)'));
         }
     }
 
@@ -2204,7 +2224,7 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
         }
         if (b.landable) previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-green);">LANDABLE</span>');
         if (noFootBlock) previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-red); border-color:var(--ed-red);">NO FOOT (≥2.7G)</span>');
-        else if (nightSideOnly) previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:var(--ed-warning);">NIGHT SIDE (>800K)</span>');
+        else if (nightSideOnly) previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:var(--ed-warning);" title="Extreme heat (> 800K) — Disembark on night/shadow side only">◐ NIGHT SIDE (>800K)</span>');
         if (b.tidalLock) {
             previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-warning);">TIDALLY LOCKED</span>');
         } else if (b.rotationPeriodDays !== null && b.rotationPeriodDays !== undefined) {

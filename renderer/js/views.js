@@ -2203,7 +2203,7 @@ function updateVariometerPanel(payload, motion = null) {
     const noFootTag = gravG >= 2.7
         ? ` <span style="padding:0 4px; border:1px solid var(--ed-red); color:var(--ed-red); background:rgba(255,46,46,0.16); font-size:9px; font-weight:bold; margin-left:4px;" title="Cannot disembark on foot (>= 2.70 G) — SRV Codex scan only">NO FOOT</span>`
         : (tempK > 800
-            ? ` <span style="padding:0 4px; border:1px solid var(--ed-warning); color:var(--ed-warning); background:rgba(255,196,40,0.16); font-size:9px; font-weight:bold; margin-left:4px;" title="Extreme heat (> 800 K) — Try landing on the night/shadow side to disembark">HOT · NIGHT SIDE</span>`
+            ? ` <span style="padding:0 4px; border:1px solid var(--ed-warning); color:var(--ed-warning); background:rgba(255,196,40,0.16); font-size:9px; font-weight:bold; margin-left:4px;" title="Extreme heat (> 800 K) — Disembark on night/shadow side only">◐ NIGHT SIDE</span>`
             : '');
 
     const headerStripHtml = `
@@ -2759,6 +2759,55 @@ function updateVariometerPanel(payload, motion = null) {
 }
 window.updateVariometerPanel = updateVariometerPanel;
 
+// --- CC-39: SHARED DSS AUTO-EXPAND HELPER (EXOBIOLOGY & GEO/MINING) ---
+function edBodyHasActiveBioSample(b) {
+    const bp = b && b.bioProgress;
+    if (!bp) return false;
+    if (Number(bp.active || 0) > 0) return true;
+    return Array.isArray(bp.checklist) && bp.checklist.some(it => it && (it.state === 'sampling' || (Number(it.samples || 0) > 0 && Number(it.samples || 0) < 3)));
+}
+window.edBodyHasActiveBioSample = edBodyHasActiveBioSample;
+
+function syncDssBioAutoExpand(sysName, bodies) {
+    const cleanSys = String(sysName || '').trim();
+    if (!cleanSys || /^unknown/i.test(cleanSys) || !Array.isArray(bodies) || bodies.length === 0) {
+        return { dssBioBody: null, dssGeoBody: null };
+    }
+    const sysLow = cleanSys.toLowerCase();
+    const tracker = window._edDssAutoExpandTracker || { sysLow: '', mappedIds: new Set() };
+    window._edDssAutoExpandTracker = tracker;
+
+    const mappedNow = bodies.filter(b => b && b.bodyId !== undefined && b.bodyId !== null && (!!b.mappedByCmdr || !!(b.bioProgress && b.bioProgress.confirmedByDss)));
+    if (tracker.sysLow !== sysLow) {
+        tracker.sysLow = sysLow;
+        tracker.mappedIds = new Set(mappedNow.map(b => String(b.bodyId)));
+        return { dssBioBody: null, dssGeoBody: null };
+    }
+
+    const newlyMapped = mappedNow.filter(b => !tracker.mappedIds.has(String(b.bodyId)));
+    if (newlyMapped.length === 0) return { dssBioBody: null, dssGeoBody: null };
+
+    newlyMapped.forEach(b => tracker.mappedIds.add(String(b.bodyId)));
+    const bioBodiesAll = bodies.filter(b => b && (Number(b.bioSignals || 0) > 0 || (b.bioProgress && Array.isArray(b.bioProgress.checklist) && b.bioProgress.checklist.length > 0)));
+    const dssBioBody = newlyMapped.slice().reverse().find(b => Number(b.bioSignals || 0) > 0 || (b.bioProgress && Array.isArray(b.bioProgress.checklist) && b.bioProgress.checklist.length > 0)) || null;
+    const dssGeoBody = !dssBioBody
+        ? (newlyMapped.slice().reverse().find(b => Number(b.geoSignals || 0) > 0 || Number(b.miningSignals || 0) > 0 || (Array.isArray(b.ringHotspots) && b.ringHotspots.length > 0)) || null)
+        : null;
+
+    if (dssBioBody) {
+        window._dashMiniExoOpen = window._dashMiniExoOpen || {};
+        window.explorerExpandedBioBodies = window.explorerExpandedBioBodies || {};
+        bioBodiesAll.forEach(b => {
+            const isTarget = Number(b.bodyId) === Number(dssBioBody.bodyId);
+            const keepOpen = isTarget || edBodyHasActiveBioSample(b);
+            window._dashMiniExoOpen[`${sysLow}|${b.bodyId}`] = keepOpen;
+            window.explorerExpandedBioBodies[`${cleanSys}|${b.bodyId}`] = keepOpen;
+        });
+    }
+    return { dssBioBody, dssGeoBody };
+}
+window.syncDssBioAutoExpand = syncDssBioAutoExpand;
+
 // --- DEDICATED DASHBOARD EXOBIOLOGY PANEL (CLEAN ACCORDIONS; BIO-RADAR HOSTED IN SURFACE OPS) ---
 function updateExobioPanel(payload) {
     if (!dashWidgetsState.panelExobio) return;
@@ -2820,6 +2869,7 @@ function updateExobioPanel(payload) {
         window._dashMiniExoLastBodyTrack = curBodyTrackKey;
         window._dashMiniExoOpen = {};
     }
+    syncDssBioAutoExpand(exp && exp.systemName, bodies);
 
     let accHtml = '';
     if (bioBodies.length > 0) {
@@ -2841,9 +2891,10 @@ function updateExobioPanel(payload) {
                 || (!!curBodyNameLow && (curBodyNameLow === String(b.name || '').trim().toLowerCase() || curBodyNameLow === String(b.shortName || '').trim().toLowerCase()));
 
             const accKey = `${sysKeyPrefix}|${b.bodyId}`;
+            const hasActiveSamp = edBodyHasActiveBioSample(b);
             const isOpen = window._dashMiniExoOpen[accKey] !== undefined
                 ? !!window._dashMiniExoOpen[accKey]
-                : (isOnThisBody && !noFootBlock);
+                : ((isOnThisBody && !noFootBlock) || hasActiveSamp);
 
             const list = Array.isArray(bp.checklist) ? bp.checklist.slice() : [];
             if (!bp.confirmedByDss) {
@@ -2853,7 +2904,7 @@ function updateExobioPanel(payload) {
             const itemsHtml = isOpen && list.length > 0 ? list.map(item => {
                 const itemDone = item.state === 'done' || Number(item.samples || 0) >= 3;
                 const itemSampling = !itemDone && (item.state === 'sampling' || Number(item.samples || 0) > 0);
-                const ico = itemDone ? '✓' : (itemSampling ? '◐' : '○');
+                const ico = itemDone ? '✓' : (itemSampling ? '●' : '○');
                 const icoCol = itemDone ? 'var(--ed-green)' : (itemSampling ? 'var(--ed-highlight)' : '#7f93ab');
                 const liveDist = itemSampling
                     ? distList.find(d => d.bodyId === b.bodyId && String(d.species || '').toLowerCase() === String(item.species || '').toLowerCase())
@@ -2888,7 +2939,7 @@ function updateExobioPanel(payload) {
             const footWarnPill = noFootBlock
                 ? `<span style="font-family:monospace; font-size:9px; font-weight:bold; color:var(--ed-red); border:1px solid rgba(255,51,51,0.55); background:rgba(255,51,51,0.14); padding:0 4px;" title="Cannot disembark on foot (${Number(b.gravityG || 0).toFixed(2)}G >= 2.70G) — SRV Codex scan only, no Genetic Sampling">NO FOOT</span>`
                 : (nightSideOnly
-                    ? `<span style="font-family:monospace; font-size:9px; font-weight:bold; color:var(--ed-warning); border:1px solid rgba(255,196,40,0.55); background:rgba(255,196,40,0.12); padding:0 4px;" title="Extreme surface heat (${b.tempK}K > 800K) — Land on night/shadow side to disembark">NIGHT SIDE</span>`
+                    ? `<span style="font-family:monospace; font-size:10px; font-weight:bold; color:var(--ed-warning); border:1px solid rgba(255,196,40,0.55); background:rgba(255,196,40,0.12); padding:0 4px;" title="Extreme surface heat (${b.tempK}K > 800K) — Bio/Disembark on night/shadow side only">◐</span>`
                     : '');
             const noticeHtml = isOpen && noFootBlock
                 ? `<div style="padding:4px 6px; background:rgba(255,51,51,0.10); border-left:2px solid var(--ed-red); color:#ffb3b3; font-size:10px;">CANNOT DISEMBARK (${Number(b.gravityG || 0).toFixed(2)}G &ge; 2.70G) — SRV Codex only, no Genetic Sampling.</div>`
@@ -4201,7 +4252,7 @@ function updateDashboardMiniWidgets(payload) {
                         if (b.mappedByCmdr) badges.push(dashSigBadge('check', '', 'DSS', 'var(--ed-highlight)', 'Surface Mapped'));
                         if (b.landable) badges.push(dashSigBadge(dashIsAtmoLandable(b) ? 'poi' : 'land', '', dashIsAtmoLandable(b) ? 'ATMO' : 'LAND', 'var(--ed-highlight)', dashIsAtmoLandable(b) ? `Landable (${b.atmosphere})` : 'Landable'));
                         if (noFootBlock) badges.push(`<span class="exp-sig-pill" style="color:var(--ed-red); border-color:rgba(255,51,51,0.55); background:rgba(255,51,51,0.12); font-size:9px; padding:0 4px;" title="${dashEsc(`Cannot disembark on foot (${Number(b.gravityG || 0).toFixed(2)}G >= 2.70G) — SRV Codex only`)}">NO FOOT</span>`);
-                        else if (nightSideOnly) badges.push(`<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10); font-size:9px; padding:0 4px;" title="${dashEsc(`Extreme heat (${b.tempK}K > 800K) — Land on night/shadow side to disembark`)}">NIGHT</span>`);
+                        else if (nightSideOnly) badges.push(`<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10); font-size:10px; padding:0 4px;" title="${dashEsc(`Extreme heat (${b.tempK}K > 800K) — Bio/Disembark on night/shadow side only`)}">◐</span>`);
                     }
                     if (bp.total > 0) {
                         const bioCol = noFootBlock ? '#8f7078' : (bp.complete ? 'var(--ed-green)' : (adv.highBio ? '#ffd166' : 'var(--ed-green)'));
