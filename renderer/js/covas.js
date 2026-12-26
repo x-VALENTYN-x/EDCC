@@ -9,6 +9,7 @@ const COVAS_V4_DEFAULTS = {
   rate: 1.02,
   pitch: 1.0,
   activeProfile: 'default',
+  includeCodexLore: true,
   startupOptions: {
     includeLocation: true,
     includeShip: true,
@@ -368,6 +369,8 @@ const _covasState = {
   hadOpenHighValue: false,
   announcedSysHighValDone: false,
   highGAnnounced: false,
+  announcedHighGBodies: new Set(),
+  announcedOnFootEnvBodies: new Set(),
   prevLimpetCount: null,
   prevFlags: 0,
   prevFlags2: 0,
@@ -411,13 +414,25 @@ function covasIsBodyUnregistered(body, sysCtx = null) {
   return !body.wasDiscovered && !body.wasMapped && (!body.wasFootfalled || !!body.footfalledByCmdr);
 }
 
+function covasIsDisembarkBlocked(body) {
+  if (!body || body.bodyType === 'Star' || !body.landable) return false;
+  if (body.disembarkBlocked !== undefined) return !!body.disembarkBlocked;
+  return Number(body.gravityG || 0) >= 2.7;
+}
+
+function covasIsNightSideRequired(body) {
+  if (!body || body.bodyType === 'Star' || !body.landable) return false;
+  if (covasIsDisembarkBlocked(body)) return false;
+  if (body.nightSideRequired !== undefined) return !!body.nightSideRequired;
+  return Number(body.tempK || 0) > 800;
+}
+
 function covasCanBodyHaveFirstFootfall(body, sysCtx = null) {
   if (!body || body.bodyType === 'Star') return false;
   if (covasIsBodyPopulated(body, sysCtx)) return false;
   if (body.canFirstFootfall !== undefined) return !!body.canFirstFootfall;
   if (!body.landable) return false;
-  if (Number(body.gravityG || 0) >= 2.7) return false;
-  if (Number(body.tempK || 0) > 800) return false;
+  if (covasIsDisembarkBlocked(body)) return false;
   return true;
 }
 
@@ -1060,9 +1075,8 @@ function testCovasV2Sample(mode = 'voice') {
 function testCovasTrigger(evKey) {
   const samples = {
     honkCount: [
-      'Discovery scan complete. 14 orbital bodies detected.',
-      'System scan complete. 14 celestial bodies identified.',
-      'Discovery scanner reports 14 bodies in this system.'
+      'Discovery scan complete. 14 bodies, 10 unidentified.',
+      'All 14 orbital bodies accounted for.'
     ],
     preFssHint: [
       'Galactic charts indicate 3 possible bodies of interest. Full Spectrum System Scan recommended.',
@@ -1085,19 +1099,16 @@ function testCovasTrigger(evKey) {
       'Unexplored terrain detected. You are eligible for First Footfall, Commander.'
     ],
     scanCarto: [
-      'Scan advice. Undiscovered Earth-like world on body A 2. Recommend mapping.',
-      'High value cartography detected. Terraformable water world at body B 3.',
-      'Commander, body 4 c is an ammonia world. Surface mapping advised.'
+      'Undiscovered Earth-like world on body A 2.',
+      'Body B 3 is a terraformable water world.'
     ],
     scanHighBio: [
-      'High value exobiology on body 2 a. Probable Stratum Tectonicas.',
-      'Lucrative biological signals detected on body 2 a. Predicted Stratum Tectonicas.',
-      'Exobiology alert for body 2 a. Probable Fonticulua Fluctus.'
+      'High-value biology on body 2 a, probable Stratum Tectonicas.',
+      'Body 2 a shows high-value biology, predicted Fonticulua Fluctus.'
     ],
     scanAnyBio: [
-      'Biological signals on body B 1. 3 signals.',
-      'Body B 1 shows 3 biological signals.',
-      '3 biological signatures detected on body B 1.'
+      '3 biological signals on body B 1.',
+      'Body B 1 has 3 biological signals.'
     ],
     scanThargoid: [
       'Commander! 2 Thargoid signals detected on body A 4 a.',
@@ -1120,9 +1131,8 @@ function testCovasTrigger(evKey) {
       'Beacon telemetry synchronized. 18 bodies logged. High security system in Boom state.'
     ],
     fssComplete: [
-      'System scan complete. All orbital bodies accounted for.',
-      'Full spectrum system scan finished, Commander.',
-      'All bodies in this system have been catalogued.'
+      'System scan complete. 2 mapping targets and 3 biological worlds detected.',
+      'System scan complete. All 14 bodies catalogued. No high-value targets.'
     ],
     dssComplete: [
       'Surface mapping complete for body 2 a. Efficiency bonus achieved.',
@@ -1781,6 +1791,39 @@ function buildCovasStartupBriefingText(payload) {
   return parts.join(' ');
 }
 
+window.ED_COVAS_CORE_PHRASES = [
+  'Warning. Shields offline.',
+  'Shield generator collapsed. Hull exposed.',
+  'Caution. Shields down.',
+  'Shields online.',
+  'Shield generator restored.',
+  'Warning. Thermal overload.',
+  'Caution. Ship temperature critical.',
+  'Warning. Interdiction detected.',
+  'Frame Shift Drive interdiction in progress.',
+  'Warning. Main fuel reserves below twenty percent.',
+  'Target shields offline.',
+  'Hostile shields collapsed. Hull exposed.',
+  'Warning. Ship launched fighter destroyed.',
+  'Cargo hold out of limpets, Commander.',
+  'Warning. Vessel legal status wanted.',
+  'Systems powering down. Fly safe.'
+];
+
+window.covasPrepareTextForTts = prepareTextForTts;
+
+function prepareCovasStartupBriefing(payload = null) {
+  const evCfg = covasV2Config.events || {};
+  if (!covasV2Config.enabled || !evCfg.startupBriefing || isCovasPopoutMuted()) {
+    window._covasPrewarmedStartupText = '';
+    return null;
+  }
+  const rawText = buildCovasStartupBriefingText(payload);
+  window._covasPrewarmedStartupText = rawText;
+  return { rawText, ttsText: prepareTextForTts(rawText) };
+}
+window.prepareCovasStartupBriefing = prepareCovasStartupBriefing;
+
 function speakCovasStartupBriefing(payload = null) {
   const msg = buildCovasStartupBriefingText(payload);
   covasSpeakNow(msg, 'info');
@@ -1864,6 +1907,8 @@ function resetSystemBodyTrackers() {
   _covasState.seenBioCompleteBodies.clear();
   _covasState.announcedFootfallBodies.clear();
   _covasState.seenHge.clear();
+  _covasState.announcedHighGBodies.clear();
+  _covasState.announcedOnFootEnvBodies.clear();
 }
 
 function runCovasV3Engine(payload) {
@@ -1955,6 +2000,12 @@ function runCovasV3Engine(payload) {
     _covasState.hadOpenHighValue = openHighValCount > 0;
     _covasState.announcedSysHighValDone = openHighValCount === 0;
     _covasState.highGAnnounced = (flags & 2097152) !== 0;
+    if ((flags & 2097152) !== 0) {
+      const initBodyName = status.BodyName || j.currentBody?.bodyName || '';
+      const initBody = findMatchingBody(bodies, j.currentBody?.bodyId ?? null, initBodyName);
+      const initKey = initBody ? `${curSys}|${initBody.bodyId}` : (initBodyName ? `${curSys}|${initBodyName.toLowerCase()}` : '');
+      if (initKey) _covasState.announcedHighGBodies.add(initKey);
+    }
     _covasState.prevLimpetCount = limpetCount;
     _covasState.prevFlags = flags;
     _covasState.prevFlags2 = flags2;
@@ -1965,6 +2016,12 @@ function runCovasV3Engine(payload) {
     _covasState.prevIllegalCargo = illegalCargo;
     _covasState.prevWantedPax = wantedPax;
     _covasState.prevOnFootPlanet = isOnFootPlanet;
+    if (isOnFootPlanet) {
+      const ofName = status.BodyName || j.currentBody?.bodyName || '';
+      const ofBody = findMatchingBody(bodies, j.currentBody?.bodyId ?? null, ofName);
+      const ofKey = ofBody ? `${curSys}|${ofBody.bodyId}` : (ofName ? `${curSys}|${ofName.toLowerCase()}` : '');
+      if (ofKey) _covasState.announcedOnFootEnvBodies.add(ofKey);
+    }
     _covasState.prevLowO2 = isLowO2;
     _covasState.prevLowHealth = isLowHealth;
     _covasState.prevVeryHot = isVeryHot;
@@ -2006,15 +2063,19 @@ function runCovasV3Engine(payload) {
 
     if (evCfg.startupBriefing && !_covasState.startupBriefingSpoken && curSys && curSys !== 'UNKNOWN') {
       _covasState.startupBriefingSpoken = true;
-      const briefMsg = buildCovasStartupBriefingText(payload);
-      setTimeout(() => covasSpeak(briefMsg, 'startup_briefing', 60000, false, 'info'), 450);
+      const pre = window._covasPrewarmedStartupText || '';
+      window._covasPrewarmedStartupText = '';
+      const briefMsg = pre || buildCovasStartupBriefingText(payload);
+      setTimeout(() => covasSpeak(briefMsg, 'startup_briefing', 60000, false, 'info'), pre ? 90 : 350);
     }
     return;
   }
 
   if (evCfg.startupBriefing && !_covasState.startupBriefingSpoken && curSys && curSys !== 'UNKNOWN') {
     _covasState.startupBriefingSpoken = true;
-    const briefMsg = buildCovasStartupBriefingText(payload);
+    const pre = window._covasPrewarmedStartupText || '';
+    window._covasPrewarmedStartupText = '';
+    const briefMsg = pre || buildCovasStartupBriefingText(payload);
     covasSpeak(briefMsg, 'startup_briefing', 60000, false, 'info');
   }
 
@@ -2203,15 +2264,13 @@ function runCovasV3Engine(payload) {
         _covasState.announcedAllFound = true;
         const hMsg = pickCovasVariant('discovery_scan_complete', [
           `Discovery scan complete. All ${cnt} ${cnt === 1 ? 'body' : 'bodies'} accounted for.`,
-          `System scan complete. All ${cnt} orbital ${cnt === 1 ? 'body' : 'bodies'} are already accounted for.`,
-          `Discovery scanner reports ${cnt} ${cnt === 1 ? 'body' : 'bodies'} — all accounted for.`
+          `All ${cnt} orbital ${cnt === 1 ? 'body' : 'bodies'} accounted for.`
         ]);
         covasSpeak(hMsg, `dscan_${dScan.timestamp}`, 4000, false, 'info');
       } else {
         const hMsg = pickCovasVariant('discovery_scan', [
-          `Discovery scan complete. ${cnt} ${cnt === 1 ? 'body' : 'bodies'} detected — ${unid} unidentified.`,
-          `System scan complete. ${cnt} orbital ${cnt === 1 ? 'body' : 'bodies'} detected, ${unid} unidentified.`,
-          `Discovery scanner reports ${cnt} ${cnt === 1 ? 'body' : 'bodies'} in this system, with ${unid} unidentified.`
+          `Discovery scan complete. ${cnt} ${cnt === 1 ? 'body' : 'bodies'}, ${unid} unidentified.`,
+          `System scan complete. ${cnt} ${cnt === 1 ? 'body' : 'bodies'}, ${unid} remaining.`
         ]);
         covasSpeak(hMsg, `dscan_${dScan.timestamp}`, 4000, false, 'info');
       }
@@ -2400,56 +2459,98 @@ function runCovasV3Engine(payload) {
     }
   }
 
-  // 12. PER-BODY SCAN ADVICE, THARGOID/GUARDIAN, RING HOTSPOTS, DSS & EXOBIO COMPLETION
+  // 12. PER-BODY SCAN ADVICE (SAME-BODY MERGE), THARGOID/GUARDIAN, RING HOTSPOTS & DSS+GENUSES MERGE
+  const _indef = (s) => (/^[aeiou]/i.test(String(s || '').trim()) ? `an ${s}` : `a ${s}`);
+  const _cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
+
   bodies.forEach(b => {
     const bKey = `${curSys}|${b.bodyId}`;
     const shortName = String(b.shortName || b.name || '').trim();
     const adv = b.scanAdvice || {};
+    const bioCount = Number(b.bioSignals || 0);
+    const bioBlocked = typeof covasIsDisembarkBlocked === 'function'
+      ? covasIsDisembarkBlocked(b)
+      : (!b.isStar && !!b.landable && Number(b.gravityG || 0) >= 2.7);
 
+    // Collect newly detected FSS findings on this single body to speak once cleanly
+    let cartoDesc = '';
     if (!scanSuppressed && adv.needsMap && !_covasState.seenCartoBodies.has(bKey)) {
       _covasState.seenCartoBodies.add(bKey);
       if (evCfg.scanCarto) {
         const pc = String(b.planetClass || '').toLowerCase();
         const isTfc = b.terraformState && b.terraformState !== '' && b.terraformState !== 'None';
-        let desc = 'High value planet';
+        let desc = 'high-value world';
         if (pc.includes('earthlike')) desc = 'Earth-like world';
-        else if (pc.includes('water world')) desc = isTfc ? 'Terraformable water world' : 'Water world';
-        else if (pc.includes('ammonia')) desc = 'Ammonia world';
-        else if (isTfc) desc = 'Terraformable planet';
-        const firstPrefix = covasIsBodyUnregistered(b, exp) ? 'Undiscovered ' : '';
-        const cMsg = pickCovasVariant('scan_carto', [
-          `Scan advice. ${firstPrefix}${desc} on body ${shortName}. Recommend mapping.`,
-          `High value cartography detected. ${firstPrefix}${desc} at body ${shortName}.`,
-          `Commander, body ${shortName} is a ${firstPrefix.toLowerCase()}${desc.toLowerCase()}. Surface mapping advised.`
-        ]);
-        covasSpeak(cMsg, `carto_${bKey}`, 30000, false, 'info');
+        else if (pc.includes('water world')) desc = isTfc ? 'terraformable water world' : 'water world';
+        else if (pc.includes('ammonia')) desc = 'ammonia world';
+        else if (isTfc) desc = 'terraformable planet';
+        const firstPrefix = covasIsBodyUnregistered(b, exp) ? 'undiscovered ' : '';
+        cartoDesc = `${firstPrefix}${desc}`;
       }
     }
 
-    const bioCount = Number(b.bioSignals || 0);
-    if (!scanSuppressed && adv.highBio && !_covasState.seenHighBioBodies.has(bKey)) {
+    let highBioSpec = '';
+    let hasNewHighBio = false;
+    let hasNewAnyBio = false;
+    if (!scanSuppressed && !bioBlocked && adv.highBio && !_covasState.seenHighBioBodies.has(bKey)) {
       _covasState.seenHighBioBodies.add(bKey);
       _covasState.seenAnyBioBodies.add(bKey);
       if (evCfg.scanHighBio) {
+        hasNewHighBio = true;
         const topSpec = b.topBioHint?.species || b.bioProgress?.checklist?.[0]?.species || '';
-        const cleanSpec = topSpec ? topSpec.split('/')[0].replace(/\s*\(Scan on surface\)/i, '').trim() : '';
-        const hbMsg = pickCovasVariant('scan_hbio', [
-          `High value exobiology on body ${shortName}.${cleanSpec ? ` Probable ${cleanSpec}.` : ''}`,
-          `Lucrative biological signals detected on body ${shortName}.${cleanSpec ? ` Predicted ${cleanSpec}.` : ''}`,
-          `Exobiology alert for body ${shortName}.${cleanSpec ? ` Probable ${cleanSpec}.` : ''}`
-        ]);
-        covasSpeak(hbMsg, `hbio_${bKey}`, 30000, false, 'info');
+        highBioSpec = topSpec ? topSpec.split('/')[0].replace(/\s*\(Scan on surface\)/i, '').trim() : '';
       }
-    } else if (!scanSuppressed && bioCount > 0 && adv.needsBio && !_covasState.seenAnyBioBodies.has(bKey)) {
+    } else if (!scanSuppressed && !bioBlocked && bioCount > 0 && adv.needsBio && !_covasState.seenAnyBioBodies.has(bKey)) {
       _covasState.seenAnyBioBodies.add(bKey);
       if (evCfg.scanAnyBio) {
-        const abMsg = pickCovasVariant('scan_abio', [
-          `Biological signals on body ${shortName}. ${bioCount} signal${bioCount === 1 ? '' : 's'}.`,
-          `Body ${shortName} shows ${bioCount} biological signal${bioCount === 1 ? '' : 's'}.`,
-          `${bioCount} biological signature${bioCount === 1 ? '' : 's'} detected on body ${shortName}.`
-        ]);
-        covasSpeak(abMsg, `bio_${bKey}`, 30000, false, 'info');
+        hasNewAnyBio = true;
       }
+    }
+
+    let notableDesc = '';
+    if (Array.isArray(b.notable) && b.notable.length > 0 && !_covasState.seenNotableBodies.has(bKey)) {
+      _covasState.seenNotableBodies.add(bKey);
+      if (evCfg.scanNotable) {
+        notableDesc = b.notable[0].label.replace(/\([^)]*\)/g, '').trim();
+      }
+    }
+
+    const findingCount = (cartoDesc ? 1 : 0) + ((hasNewHighBio || hasNewAnyBio) ? 1 : 0) + (notableDesc ? 1 : 0);
+    if (findingCount >= 2) {
+      const clauses = [];
+      if (cartoDesc) clauses.push(_cap(cartoDesc));
+      if (hasNewHighBio) {
+        clauses.push(`high-value biology${highBioSpec ? `, probable ${highBioSpec}` : ''}`);
+      } else if (hasNewAnyBio) {
+        clauses.push(`${bioCount} biological signal${bioCount === 1 ? '' : 's'}`);
+      }
+      if (notableDesc) clauses.push(`notable: ${notableDesc}`);
+      const mergedMsg = `Body ${shortName}: ${clauses.join(' with ')}.`;
+      covasSpeak(mergedMsg, `fss_merge_${bKey}`, 30000, false, notableDesc ? 'warn' : 'info');
+    } else if (cartoDesc) {
+      const cMsg = pickCovasVariant('scan_carto', [
+        `${_cap(cartoDesc)} on body ${shortName}.`,
+        `Body ${shortName} is ${_indef(cartoDesc)}.`
+      ]);
+      covasSpeak(cMsg, `carto_${bKey}`, 30000, false, 'info');
+    } else if (hasNewHighBio) {
+      const hbMsg = pickCovasVariant('scan_hbio', [
+        `High-value biology on body ${shortName}${highBioSpec ? `, probable ${highBioSpec}` : ''}.`,
+        `Body ${shortName} shows high-value biology${highBioSpec ? `, predicted ${highBioSpec}` : ''}.`
+      ]);
+      covasSpeak(hbMsg, `hbio_${bKey}`, 30000, false, 'info');
+    } else if (hasNewAnyBio) {
+      const abMsg = pickCovasVariant('scan_abio', [
+        `${bioCount} biological signal${bioCount === 1 ? '' : 's'} on body ${shortName}.`,
+        `Body ${shortName} has ${bioCount} biological signal${bioCount === 1 ? '' : 's'}.`
+      ]);
+      covasSpeak(abMsg, `bio_${bKey}`, 30000, false, 'info');
+    } else if (notableDesc) {
+      const nMsg = pickCovasVariant('scan_notable', [
+        `Notable body ${shortName}: ${notableDesc}.`,
+        `Notable phenomenon on body ${shortName}: ${notableDesc}.`
+      ]);
+      covasSpeak(nMsg, `notable_${bKey}`, 30000, false, 'warn');
     }
 
     const thargCount = Number(b.thargoidSignals || 0);
@@ -2458,9 +2559,8 @@ function runCovasV3Engine(payload) {
       if (evCfg.scanThargoid) {
         const sigWord = thargCount === 1 ? 'signal' : 'signals';
         const tMsg = pickCovasVariant('scan_thargoid', [
-          `Commander! ${thargCount} Thargoid ${sigWord} detected on body ${shortName}.`,
-          `Caution, ${thargCount} Thargoid ${sigWord} detected on body ${shortName}.`,
-          `Warning. Thargoid signature detected on body ${shortName}. ${thargCount} ${sigWord} confirmed.`
+          `Commander, ${thargCount} Thargoid ${sigWord} detected on body ${shortName}.`,
+          `Warning. ${thargCount} Thargoid ${sigWord} on body ${shortName}.`
         ]);
         covasSpeak(tMsg, `tharg_${bKey}`, 30000, false, 'danger');
       }
@@ -2471,11 +2571,9 @@ function runCovasV3Engine(payload) {
       _covasState.seenGuardianBodies.add(bKey);
       if (evCfg.scanGuardian) {
         const sigWord = guardCount === 1 ? 'signal' : 'signals';
-        const siteWord = guardCount === 1 ? 'site' : 'sites';
         const gMsg = pickCovasVariant('scan_guardian', [
-          `Commander, ${guardCount} Guardian ${sigWord} detected on body ${shortName}.`,
-          `Ancient Guardian signature detected on body ${shortName}. ${guardCount} ${siteWord} located.`,
-          `Surface scan notes ${guardCount} Guardian ${sigWord} on body ${shortName}.`
+          `${guardCount} Guardian ${sigWord} detected on body ${shortName}.`,
+          `Ancient Guardian signature on body ${shortName}, ${guardCount} ${sigWord}.`
         ]);
         covasSpeak(gMsg, `guard_${bKey}`, 30000, false, 'info');
       }
@@ -2487,33 +2585,10 @@ function runCovasV3Engine(payload) {
       _covasState.seenGeoMiningBodies.add(bKey);
       if (evCfg.geoMiningFound) {
         if (mineCnt > 0) {
-          const mMsg = pickCovasVariant('geo_mining', [
-            `${mineCnt} planetary mining location${mineCnt === 1 ? '' : 's'} on body ${shortName}.`,
-            `Surface mining sites detected on body ${shortName}: ${mineCnt} signal${mineCnt === 1 ? '' : 's'}.`,
-            `Body ${shortName} contains ${mineCnt} planetary mining hotspot${mineCnt === 1 ? '' : 's'}.`
-          ]);
-          covasSpeak(mMsg, `mine_${bKey}`, 25000, false, 'info');
+          covasSpeak(`${mineCnt} planetary mining location${mineCnt === 1 ? '' : 's'} on body ${shortName}.`, `mine_${bKey}`, 25000, false, 'info');
         } else {
-          const gMsg = pickCovasVariant('geo_sig', [
-            `${geoCnt} geological signal${geoCnt === 1 ? '' : 's'} on body ${shortName}.`,
-            `Geological activity detected on body ${shortName}: ${geoCnt} site${geoCnt === 1 ? '' : 's'}.`,
-            `Body ${shortName} shows ${geoCnt} geological feature${geoCnt === 1 ? '' : 's'}.`
-          ]);
-          covasSpeak(gMsg, `geo_${bKey}`, 25000, false, 'info');
+          covasSpeak(`${geoCnt} geological signal${geoCnt === 1 ? '' : 's'} on body ${shortName}.`, `geo_${bKey}`, 25000, false, 'info');
         }
-      }
-    }
-
-    if (Array.isArray(b.notable) && b.notable.length > 0 && !_covasState.seenNotableBodies.has(bKey)) {
-      _covasState.seenNotableBodies.add(bKey);
-      if (evCfg.scanNotable) {
-        const topNote = b.notable[0].label.replace(/\([^)]*\)/g, '').trim();
-        const nMsg = pickCovasVariant('scan_notable', [
-          `Notable phenomenon on body ${shortName}. ${topNote}.`,
-          `Unusual orbital profile on body ${shortName}: ${topNote}.`,
-          `Commander, body ${shortName} flagged as notable: ${topNote}.`
-        ]);
-        covasSpeak(nMsg, `notable_${bKey}`, 30000, false, 'warn');
       }
     }
 
@@ -2529,51 +2604,40 @@ function runCovasV3Engine(payload) {
         if (evCfg.ringHotspots && isHighVal) {
           const cnt = Number(h.count || 1);
           const rhMsg = pickCovasVariant('ring_hotspot', [
-            `Ring scan complete. High-value ${mineral} hotspot detected.`,
-            `Mining telemetry confirmed: ${cnt} ${mineral} hotspot${cnt === 1 ? '' : 's'} in ring.`,
-            `Surface scanner located ${mineral} deposits in planetary ring.`
+            `Ring scan confirmed ${cnt > 1 ? `${cnt} ${mineral} hotspots` : `a ${mineral} hotspot`}.`,
+            `High-value ${mineral} deposits detected in ring.`
           ]);
           covasSpeak(rhMsg, `ring_${hsKey}`, 20000, false, 'info');
         }
       });
     }
 
-    if (b.mappedByCmdr && !_covasState.seenMapped.has(bKey)) {
-      _covasState.seenMapped.add(bKey);
-      if (evCfg.dssComplete) {
+    // Merge DSS Complete + DSS Confirmed Bio Genuses when both fire together
+    const justMapped = b.mappedByCmdr && !_covasState.seenMapped.has(bKey);
+    const justGenuses = Array.isArray(b.genuses) && b.genuses.length > 0 && !_covasState.seenConfirmedGenuses.has(bKey);
+    if (justMapped) _covasState.seenMapped.add(bKey);
+    if (justGenuses) _covasState.seenConfirmedGenuses.add(bKey);
+
+    if (justMapped && justGenuses && evCfg.dssComplete && evCfg.dssBioGenuses) {
+      const eff = b.efficiencyBonus ? ' Efficiency bonus.' : '';
+      const gPhrase = formatSpokenList(b.genuses, 4);
+      covasSpeak(`Body ${shortName} mapped.${eff} Confirmed biology: ${gPhrase}.`, `dss_gen_${bKey}`, 12000, false, 'info');
+    } else {
+      if (justMapped && evCfg.dssComplete) {
         const eff = b.efficiencyBonus ? ' Efficiency bonus achieved.' : '';
         const dMsg = pickCovasVariant('dss_done', [
-          `Surface mapping complete for body ${shortName}.${eff}`,
-          `Body ${shortName} fully mapped.${eff}`,
-          `Detailed surface scan finished on body ${shortName}.${eff}`
+          `Body ${shortName} mapped.${eff}`,
+          `Surface mapping complete for body ${shortName}.${eff}`
         ]);
         covasSpeak(dMsg, `dss_${bKey}`, 8000, false, 'info');
       }
-    }
-
-    if (Array.isArray(b.genuses) && b.genuses.length > 0 && !_covasState.seenConfirmedGenuses.has(bKey)) {
-      _covasState.seenConfirmedGenuses.add(bKey);
-      if (evCfg.dssBioGenuses) {
+      if (justGenuses && evCfg.dssBioGenuses) {
         const gPhrase = formatSpokenList(b.genuses, 4);
         const gMsg = pickCovasVariant('dss_genuses', [
           `Surface scan confirmed ${gPhrase} on body ${shortName}.`,
-          `Detailed scan verified biological genuses on body ${shortName}: ${gPhrase}.`,
-          `Confirmed organic signatures on body ${shortName}: ${gPhrase}.`
+          `Confirmed biology on body ${shortName}: ${gPhrase}.`
         ]);
         covasSpeak(gMsg, `gen_${bKey}`, 20000, false, 'info');
-      }
-    }
-
-    if (b.bioProgress && b.bioProgress.total > 0 && b.bioProgress.complete && !_covasState.seenBioCompleteBodies.has(bKey)) {
-      _covasState.seenBioCompleteBodies.add(bKey);
-      if (evCfg.exoBodyComplete) {
-        const totBio = Number(b.bioProgress.total);
-        const bcMsg = pickCovasVariant('exo_body_done', [
-          `All ${totBio} biological signal${totBio === 1 ? '' : 's'} on body ${shortName} scanned. Cleared for departure.`,
-          `Exobiology complete on body ${shortName}. All ${totBio} species logged.`,
-          `Commander, every biological signature on body ${shortName} has been catalogued.`
-        ]);
-        covasSpeak(bcMsg, `exobody_${bKey}`, 20000, false, 'info');
       }
     }
   });
@@ -2588,70 +2652,50 @@ function runCovasV3Engine(payload) {
       if (evCfg.sysHighValComplete) {
         const shvMsg = pickCovasVariant('sys_hv_done', [
           'All high-value bodies in this system have been scanned, Commander.',
-          'System objectives complete. Every high-value mapping and exobiology target is done.',
-          'Exploration sweep complete for this system. No high-value targets remain.'
+          'System objectives complete. No high-value targets remain.'
         ]);
         covasSpeak(shvMsg, `syshv_${curSys}`, 30000, false, 'info');
       }
     }
   }
 
-  // 14. FSS ALL BODIES FOUND — WITH CONCISE TACTICAL SUMMARY
+  // 14. FSS ALL BODIES FOUND — NATURAL COMPACT SUMMARY (FULL DETAILS VIA SCAN ADVICE BUTTON)
   if (exp.allBodiesFound && !_covasState.announcedAllFound && Number(exp.bodyCount || 0) > 0) {
     _covasState.announcedAllFound = true;
     if (evCfg.fssComplete && !scanSuppressed) {
       const totCnt = Number(exp.bodyCount || bodies.length || 0);
       const toMap = bodies.filter(b => b.scanAdvice && b.scanAdvice.needsMap);
-      const toBio = bodies.filter(b => b.scanAdvice && b.scanAdvice.needsBio)
-        .sort((a, b) => (b.estBioValue || 0) - (a.estBioValue || 0));
+      const toBio = bodies.filter(b => b.scanAdvice && b.scanAdvice.needsBio);
       const tharg = bodies.filter(b => Number(b.thargoidSignals || 0) > 0);
       const guard = bodies.filter(b => Number(b.guardianSignals || 0) > 0);
       const notable = bodies.filter(b => Array.isArray(b.notable) && b.notable.length > 0);
 
-      const sumParts = [`System scan complete. All ${totCnt} ${totCnt === 1 ? 'body' : 'bodies'} catalogued.`];
-
+      const sumParts = ['System scan complete.'];
       if (tharg.length > 0) {
         sumParts.push(`Caution: Thargoid signals on ${tharg.slice(0, 2).map(b => `body ${b.shortName || b.name}`).join(' and ')}.`);
       }
       if (guard.length > 0) {
         sumParts.push(`Guardian signals on ${guard.slice(0, 2).map(b => `body ${b.shortName || b.name}`).join(' and ')}.`);
       }
-      if (toMap.length > 0) {
-        const mapList = toMap.slice(0, 3).map(b => {
-          const pc = String(b.planetClass || '').toLowerCase();
-          const isTfc = b.terraformState && b.terraformState !== '' && b.terraformState !== 'None';
-          let kind = 'high-value world';
-          if (pc.includes('earthlike')) kind = 'Earth-like world';
-          else if (pc.includes('water world')) kind = isTfc ? 'terraformable water world' : 'water world';
-          else if (pc.includes('ammonia')) kind = 'ammonia world';
-          else if (isTfc) kind = 'terraformable planet';
-          return `${kind} on body ${b.shortName || b.name}`;
-        });
-        const extraMap = toMap.length > 3 ? `, plus ${toMap.length - 3} more` : '';
-        sumParts.push(`${toMap.length} mapping ${toMap.length === 1 ? 'target' : 'targets'}: ${mapList.join(', ')}${extraMap}.`);
-      }
-      if (toBio.length > 0) {
-        const topB = toBio[0];
-        const topSp = topB.topBioHint && topB.topBioHint.species ? `, probable ${topB.topBioHint.species}` : '';
-        if (toBio.length === 1) {
-          sumParts.push(`Exobiology on body ${topB.shortName || topB.name}${topSp}.`);
-        } else {
-          sumParts.push(`${toBio.length} exobiology worlds, led by body ${topB.shortName || topB.name}${topSp}.`);
-        }
-      }
-      if (notable.length > 0 && toMap.length === 0 && toBio.length === 0) {
+
+      const tgtBits = [];
+      if (toMap.length > 0) tgtBits.push(`${toMap.length} mapping ${toMap.length === 1 ? 'target' : 'targets'}`);
+      if (toBio.length > 0) tgtBits.push(`${toBio.length} biological ${toBio.length === 1 ? 'world' : 'worlds'}`);
+
+      if (tgtBits.length > 0) {
+        sumParts.push(`${tgtBits.join(' and ')} detected.`);
+      } else if (notable.length > 0) {
         const nTop = notable[0];
-        sumParts.push(`Notable: ${nTop.notable[0].label.replace(/\([^)]*\)/g, '').trim()} on body ${nTop.shortName || nTop.name}.`);
-      }
-      if (toMap.length === 0 && toBio.length === 0 && tharg.length === 0 && guard.length === 0 && notable.length === 0) {
-        sumParts.push('No high-value mapping or exobiology targets detected.');
+        sumParts.push(`Notable body ${nTop.shortName || nTop.name}: ${nTop.notable[0].label.replace(/\([^)]*\)/g, '').trim()}.`);
+      } else if (tharg.length === 0 && guard.length === 0) {
+        sumParts.push(`All ${totCnt} ${totCnt === 1 ? 'body' : 'bodies'} catalogued. No high-value targets.`);
       }
 
       covasSpeak(sumParts.join(' '), 'fss_done', 15000, false, tharg.length > 0 ? 'danger' : 'info');
     }
   }
 
-  // 15. EXOBIOLOGY SAMPLE PROGRESS (1/3, 2/3, 3/3)
+  // 15. EXOBIOLOGY SAMPLE PROGRESS (1/3, 2/3, 3/3) — MERGED WITH BODY COMPLETE WHEN FINAL SPECIES FINISHES
   (org.active || []).forEach(o => {
     const sKey = `${o.system}|${o.bodyId}|${o.species}`;
     const prev = _covasState.seenSamples.get(sKey) || 0;
@@ -2661,8 +2705,7 @@ function runCovasV3Engine(payload) {
       if (evCfg.exoSamples) {
         const sMsg = pickCovasVariant('exo_sample', [
           `Sample ${cur} of 3 logged for ${o.species}.`,
-          `Genetic sample ${cur} of 3 acquired: ${o.species}.`,
-          `${o.species}, sample ${cur} of 3 recorded.`
+          `${o.species}, sample ${cur} of 3 acquired.`
         ]);
         covasSpeak(sMsg, `exo_${sKey}_${cur}`, 5000, false, 'info');
       }
@@ -2673,13 +2716,45 @@ function runCovasV3Engine(payload) {
     const prev = _covasState.seenSamples.get(sKey) || 0;
     if (prev < 3) {
       _covasState.seenSamples.set(sKey, 3);
-      if (evCfg.exoSamples && o.system === curSys) {
-        const cMsg = pickCovasVariant('exo_done', [
-          `Genetic analysis complete for ${o.species}.`,
-          `${o.species} fully sequenced and logged.`,
-          `Vista Genomics profile completed for ${o.species}.`
-        ]);
-        covasSpeak(cMsg, `exo_done_${sKey}`, 5000, false, 'info');
+      if (o.system === curSys) {
+        const bMatch = findMatchingBody(bodies, o.bodyId, o.bodyName);
+        const bKey = bMatch ? `${curSys}|${bMatch.bodyId}` : '';
+        const justFinishedBody = !!(bMatch && bMatch.bioProgress && bMatch.bioProgress.total > 0 && bMatch.bioProgress.complete && !_covasState.seenBioCompleteBodies.has(bKey));
+
+        if (justFinishedBody) {
+          _covasState.seenBioCompleteBodies.add(bKey);
+          const bShort = String(bMatch.shortName || bMatch.name || '').trim();
+          const totBio = Number(bMatch.bioProgress.total);
+          if (evCfg.exoSamples && evCfg.exoBodyComplete) {
+            const doneTail = totBio === 1
+              ? `Body ${bShort} exobiology complete. Cleared for departure.`
+              : `All ${totBio} biological signals on body ${bShort} scanned. Cleared for departure.`;
+            covasSpeak(`Genetic analysis complete for ${o.species}. ${doneTail}`, `exo_done_${sKey}`, 8000, false, 'info');
+          } else if (evCfg.exoBodyComplete) {
+            covasSpeak(`All ${totBio} biological signal${totBio === 1 ? '' : 's'} on body ${bShort} scanned. Cleared for departure.`, `exobody_${bKey}`, 20000, false, 'info');
+          } else if (evCfg.exoSamples) {
+            covasSpeak(`Genetic analysis complete for ${o.species}.`, `exo_done_${sKey}`, 5000, false, 'info');
+          }
+        } else if (evCfg.exoSamples) {
+          const cMsg = pickCovasVariant('exo_done', [
+            `Genetic analysis complete for ${o.species}.`,
+            `${o.species} fully sequenced and logged.`
+          ]);
+          covasSpeak(cMsg, `exo_done_${sKey}`, 5000, false, 'info');
+        }
+      }
+    }
+  });
+
+  // Fallback check if a body's bioProgress completed without a fresh org.completed transition
+  bodies.forEach(b => {
+    const bKey = `${curSys}|${b.bodyId}`;
+    if (b.bioProgress && b.bioProgress.total > 0 && b.bioProgress.complete && !_covasState.seenBioCompleteBodies.has(bKey)) {
+      _covasState.seenBioCompleteBodies.add(bKey);
+      if (evCfg.exoBodyComplete) {
+        const shortName = String(b.shortName || b.name || '').trim();
+        const totBio = Number(b.bioProgress.total);
+        covasSpeak(`All ${totBio} biological signal${totBio === 1 ? '' : 's'} on body ${shortName} scanned. Cleared for departure.`, `exobody_${bKey}`, 20000, false, 'info');
       }
     }
   });
@@ -2907,7 +2982,9 @@ function runCovasV3Engine(payload) {
       ? Number(status.Gravity)
       : (surfBody && surfBody.gravityG ? Number(surfBody.gravityG) : 0);
 
-    if (isOnFootPlanet && !_covasState.prevOnFootPlanet) {
+    const ofKey = surfBody ? `${curSys}|${surfBody.bodyId}` : (status.BodyName ? `${curSys}|${String(status.BodyName).toLowerCase()}` : '');
+    if (isOnFootPlanet && !_covasState.prevOnFootPlanet && (!ofKey || !_covasState.announcedOnFootEnvBodies.has(ofKey))) {
+      if (ofKey) _covasState.announcedOnFootEnvBodies.add(ofKey);
       const envParts = [];
       let envLevel = 'info';
 
@@ -3013,18 +3090,26 @@ function runCovasV3Engine(payload) {
 
   const wasOnSurface = (_covasState.prevFlags & 2097152) !== 0;
   const isOnSurface = (flags & 2097152) !== 0;
+  const inSlvNow = (flags2 & 4194304) !== 0;
+  const inSrvNow = ((flags & 67108864) !== 0) && !inSlvNow;
+  const isLandedNow = (flags & 2) !== 0;
   if (!isOnSurface) {
     _covasState.highGAnnounced = false;
-  } else if (!wasOnSurface && !_covasState.highGAnnounced && evCfg.highGApproach) {
+  } else if (!wasOnSurface && !_covasState.highGAnnounced && !isLandedNow && !inSrvNow && !inSlvNow && !isOnFoot && evCfg.highGApproach) {
     const bodyName = status.BodyName || j.currentBody?.bodyName || '';
     const matchBody = findMatchingBody(bodies, j.currentBody?.bodyId ?? null, bodyName);
-    if (matchBody && Number(matchBody.gravityG || 0) >= 1.5) {
+    const hgKey = matchBody ? `${curSys}|${matchBody.bodyId}` : (bodyName ? `${curSys}|${bodyName.toLowerCase()}` : '');
+    if (matchBody && Number(matchBody.gravityG || 0) >= 1.5 && (!hgKey || !_covasState.announcedHighGBodies.has(hgKey))) {
       _covasState.highGAnnounced = true;
+      if (hgKey) _covasState.announcedHighGBodies.add(hgKey);
       const tempBit = matchBody.tempK ? ` Surface temperature ${matchBody.tempK} Kelvin.` : '';
+      const footBit = covasIsDisembarkBlocked(matchBody)
+        ? ' Surface disembarkation unavailable.'
+        : (covasIsNightSideRequired(matchBody) ? ' Land on the night side to disembark.' : '');
       const hgMsg = pickCovasVariant('high_g', [
-        `Caution. High gravity approach, ${matchBody.gravityG.toFixed(1)} G.${tempBit}`,
-        `Warning. Surface gravity is ${matchBody.gravityG.toFixed(1)} G. Monitor descent rate.${tempBit}`,
-        `High gravity world detected at ${matchBody.gravityG.toFixed(1)} G. Engage gentle vertical thrusters.${tempBit}`
+        `Caution. High gravity approach, ${matchBody.gravityG.toFixed(1)} G.${tempBit}${footBit}`,
+        `Warning. Surface gravity is ${matchBody.gravityG.toFixed(1)} G. Monitor descent rate.${tempBit}${footBit}`,
+        `High gravity world detected at ${matchBody.gravityG.toFixed(1)} G. Engage gentle vertical thrusters.${tempBit}${footBit}`
       ]);
       covasSpeak(hgMsg, 'high_g', 30000, false, 'warn');
     }
@@ -3327,7 +3412,7 @@ function speakSystemSummary(sysObj) {
     parts.push(`${valLine}.`);
   }
 
-  if (L && sys.starClass && typeof L.getStarLore === 'function') {
+  if (covasV2Config.includeCodexLore !== false && L && sys.starClass && typeof L.getStarLore === 'function') {
     const stLore = L.getStarLore(sys.starClass);
     if (stLore && stLore.speech) parts.push(stLore.speech);
   }
@@ -3395,7 +3480,14 @@ function speakBodySummary(bodyObj, sysCtx = null) {
     if (Number(bodyObj.miningSignals || 0) > 0) sigParts.push(`${bodyObj.miningSignals} planetary mining`);
     if (sigParts.length > 0) parts.push(`Surface sensors report ${formatSpokenList(sigParts, 4)} signals.`);
 
-    if (bodyObj.topBioHint && bodyObj.topBioHint.species) {
+    const bodyNoFoot = covasIsDisembarkBlocked(bodyObj);
+    const bodyNightSide = covasIsNightSideRequired(bodyObj);
+    if (bodyNoFoot) {
+      parts.push('Surface gravity exceeds 2.7 G. Disembarking on foot is unavailable; biological scans are limited to SRV Codex only.');
+    } else if (bodyNightSide) {
+      parts.push('Surface temperature exceeds 800 Kelvin. Land on the night side to disembark on foot.');
+    }
+    if (!bodyNoFoot && bodyObj.topBioHint && bodyObj.topBioHint.species) {
       parts.push(`Primary ${bodyObj.topBioHint.confirmed ? 'confirmed' : 'probable'} exobiology target: ${bodyObj.topBioHint.species}.`);
     }
   }
@@ -3409,16 +3501,17 @@ function speakBodySummary(bodyObj, sysCtx = null) {
     parts.push(`Notably, scans highlight ${bodyObj.notable[0].label.replace(/\([^)]*\)/g, '').trim()}.`);
   }
 
+  const noFootValBlock = !isStar && covasIsDisembarkBlocked(bodyObj);
   const cartoVal = Number(bodyObj.estValue || 0);
-  const bioVal = Number(bodyObj.estBioValue || 0);
+  const bioVal = noFootValBlock ? 0 : Number(bodyObj.estBioValue || 0);
   if (cartoVal > 0 || bioVal > 0) {
     let pLine = `Cartography value is estimated at ${covasFmtCreditsSpeech(cartoVal)}`;
     if (bioVal > 0) pLine += `, alongside ${covasFmtCreditsSpeech(bioVal)} in exobiology`;
     parts.push(`${pLine}.`);
   }
 
-  if (L) {
-    if (!isStar && bodyObj.topBioHint && bodyObj.topBioHint.species && typeof L.getExobioLore === 'function') {
+  if (covasV2Config.includeCodexLore !== false && L) {
+    if (!isStar && !noFootValBlock && bodyObj.topBioHint && bodyObj.topBioHint.species && typeof L.getExobioLore === 'function') {
       const bioLore = L.getExobioLore(bodyObj.topBioHint.species, '');
       if (bioLore && bioLore.speech) parts.push(bioLore.speech);
     } else if (typeof L.getBodyLore === 'function') {
@@ -3613,6 +3706,10 @@ window.covasSpeakNow = covasSpeakNow;
 function setCovasV2Prop(key, value, fromSlider = false) {
   covasV2Config[key] = value;
   saveCovasConfig();
+  if (key === 'voiceName' && typeof window.edTtsPrewarm === 'function') {
+    const coreTts = (window.ED_COVAS_CORE_PHRASES || []).map(prepareTextForTts);
+    window.edTtsPrewarm(value, [], coreTts);
+  }
   if (fromSlider) {
     if (key === 'volume') {
       const el = document.getElementById('covasVolVal');
@@ -3672,6 +3769,12 @@ function setCovasStartupOption(optKey, checked) {
   saveCovasConfig();
 }
 window.setCovasStartupOption = setCovasStartupOption;
+
+function setCovasIncludeCodexLore(checked) {
+  covasV2Config.includeCodexLore = !!checked;
+  saveCovasConfig();
+}
+window.setCovasIncludeCodexLore = setCovasIncludeCodexLore;
 
 function setCovasCategoryAll(catId, enable) {
   const cat = COVAS_CATEGORY_DEFS.find(c => c.id === catId);
@@ -3853,6 +3956,11 @@ function buildCovasV2SettingsHtml() {
           <label style="display:inline-flex; align-items:center; gap:4px; font-family:monospace; font-size:10.5px; color:#d8e4f2; cursor:pointer;">
             <input type="checkbox" ${c.startupOptions?.includeUnsoldData ? 'checked' : ''} onchange="setCovasStartupOption('includeUnsoldData', this.checked)">
             <span>Unsold Data</span>
+          </label>
+          <span style="color:#3e516b;">|</span>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-family:monospace; font-size:10.5px; color:#ffe0b2; cursor:pointer;" title="Include Codex Archive lore paragraphs when clicking manual COVAS buttons on System Map or Body Info">
+            <input type="checkbox" ${c.includeCodexLore !== false ? 'checked' : ''} onchange="setCovasIncludeCodexLore(this.checked)">
+            <span>Include Codex Lore on COVAS buttons</span>
           </label>
         </div>
         <button type="button" data-covas-btn="1" class="btn btn-outline btn-small" style="padding:2px 8px; font-size:10px; border-color:var(--ed-orange); color:var(--ed-orange);" onclick="speakCovasStartupBriefing()" title="Play your live COVAS startup briefing right now">▶ PLAY BRIEFING</button>

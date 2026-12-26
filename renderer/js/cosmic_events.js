@@ -1057,11 +1057,34 @@ function renderCosmicTelemetryContent() {
 
     updateCosmicEventOrrery(ev, sysDetail, state);
 
-    const visualHtml = (L && typeof L.renderHoloVisualFrame === 'function')
-        ? (matchedBody
-            ? L.renderHoloVisualFrame('body', matchedBody, 68)
-            : L.renderHoloVisualFrame('system', { starClass: ev.starClass, bodyCount: sysDetail?.bodies?.length || 6 }, 68))
-        : '';
+    const sysBodies = (sysDetail && Array.isArray(sysDetail.bodies)) ? sysDetail.bodies : [];
+    const findFullBody = (cand) => {
+        if (!cand) return null;
+        return sysBodies.find(x =>
+            (cand.bodyId !== undefined && cand.bodyId !== null && Number(x.bodyId) === Number(cand.bodyId)) ||
+            (cand.name && String(x.name || '').toLowerCase() === String(cand.name).toLowerCase()) ||
+            (cand.shortName && String(x.shortName || '').toLowerCase() === String(cand.shortName).toLowerCase())
+        ) || null;
+    };
+    const previewBody = matchedBody
+        || findFullBody(guide.bestLanding)
+        || findFullBody(guide.evBodies[0])
+        || sysBodies.find(x => x && x.bodyType === 'Star')
+        || guide.bestLanding
+        || guide.evBodies[0]
+        || (ev.starClass ? { bodyType: 'Star', starType: ev.starClass, name: ev.systemName } : null);
+    const hostStarInfo = (previewBody && typeof expResolveHostStarTypes === 'function' && sysBodies.length > 0)
+        ? expResolveHostStarTypes(previewBody, sysBodies)
+        : { primary: ev.starClass || 'G', secondary: '' };
+    const cosPreviewId = 'cosApproachBody3dPreview';
+    const canUse3d = !!(previewBody && window.EDPlanetRenderer && typeof window.EDPlanetRenderer.mountBodyPreview === 'function');
+    const visualHtml = canUse3d
+        ? `<canvas id="${cosPreviewId}" width="92" height="84" title="${previewBody.bodyType === 'Star' ? '3D Stellar Preview' : '3D Planetary Preview — drag to orbit starlight phase'}" style="width:92px; height:84px; flex-shrink:0; border:1px solid rgba(0,209,255,0.28); background:#04070e; cursor:${previewBody.bodyType === 'Star' ? 'default' : 'grab'};"></canvas>`
+        : ((L && typeof L.renderHoloVisualFrame === 'function')
+            ? (matchedBody
+                ? L.renderHoloVisualFrame('body', matchedBody, 68)
+                : L.renderHoloVisualFrame('system', { starClass: ev.starClass, bodyCount: sysDetail?.bodies?.length || 6 }, 68))
+            : '');
 
     const kpiBorderCol = state.phase === 'CURRENT'
         ? 'var(--ed-green)'
@@ -1178,6 +1201,14 @@ function renderCosmicTelemetryContent() {
             <div>${stepsHtml}</div>
         </div>
     `;
+
+    if (canUse3d) {
+        window.EDPlanetRenderer.mountBodyPreview(cosPreviewId, previewBody, {
+            hostStarType: hostStarInfo.primary,
+            secondaryStarType: hostStarInfo.secondary,
+            systemName: ev.systemName || ''
+        });
+    }
 
     tickCosmicEventsV2();
 }

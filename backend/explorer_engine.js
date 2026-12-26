@@ -61,14 +61,25 @@ function isSystemPreChartedCore(sysRec) {
  return false;
 }
 
-// Odyssey First Footfall eligibility rules (BUG-010):
-// Excludes stars, populated systems, non-landables, gravity >= 2.7G, and surface temperature > 800K.
+// Odyssey surface disembarkation & First Footfall rules (CC-37):
+// - Gravity >= 2.70G is a hard global block (NO FOOT — SRV Codex scan only, no Genetic Sampling or First Footfall).
+// - Surface temp > 800K is local; night/shadow side can drop below 800K allowing on-foot disembarkation.
+function isBodyDisembarkBlocked(body) {
+ if (!body || body.bodyType === 'Star' || !body.landable) return false;
+ return Number(body.gravityG || 0) >= 2.7;
+}
+
+function isBodyNightSideRequired(body) {
+ if (!body || body.bodyType === 'Star' || !body.landable) return false;
+ if (isBodyDisembarkBlocked(body)) return false;
+ return Number(body.tempK || 0) > 800;
+}
+
 function canBodyHaveFirstFootfall(body, inhabitedSys = false) {
  if (!body || body.bodyType === 'Star') return false;
  if (inhabitedSys) return false;
  if (!body.landable) return false;
- if (Number(body.gravityG || 0) >= 2.7) return false;
- if (Number(body.tempK || 0) > 800) return false;
+ if (isBodyDisembarkBlocked(body)) return false;
  return true;
 }
 
@@ -953,10 +964,10 @@ function resolveSpeciesForConfirmedGenus(genusName, body) {
 }
 
 function estimateBodyBioValues(body, inhabitedSys = false) {
- if (!body || body.bodyType === 'Star') return { base: 0, potential: 0, exact: false, firstBonus: false };
+ if (!body || body.bodyType === 'Star') return { base: 0, potential: 0, unreachable: 0, exact: false, firstBonus: false };
  const genuses = Array.isArray(body.genuses) ? body.genuses : [];
  const sigCount = Number(body.bioSignals || 0);
- if (genuses.length === 0 && sigCount <= 0) return { base: 0, potential: 0, exact: false, firstBonus: false };
+ if (genuses.length === 0 && sigCount <= 0) return { base: 0, potential: 0, unreachable: 0, exact: false, firstBonus: false };
 
  let base = 0;
  let exact = false;
@@ -972,10 +983,13 @@ function estimateBodyBioValues(body, inhabitedSys = false) {
   }
   exact = false;
  }
+ if (isBodyDisembarkBlocked(body)) {
+  return { base: 0, potential: 0, unreachable: base, exact, firstBonus: false };
+ }
  const ffPossible = canBodyHaveFirstFootfall(body, inhabitedSys);
  const firstBonus = ffPossible && (!body.wasDiscovered || !body.wasFootfalled || !!body.footfalledByCmdr);
  const firstMult = firstBonus ? 5 : 1;
- return { base, potential: base * firstMult, exact, firstBonus };
+ return { base, potential: base * firstMult, unreachable: 0, exact, firstBonus };
 }
 
 function refreshBodyValues(body, inhabitedSys = false) {
@@ -984,6 +998,10 @@ function refreshBodyValues(body, inhabitedSys = false) {
  body.isPopulated = !!inhabitedSys;
  body.footfalledByCmdr = !!body.footfalledByCmdr;
  body.isUnregistered = !inhabitedSys && !body.wasDiscovered && !body.wasMapped && (!body.wasFootfalled || body.footfalledByCmdr);
+ body.disembarkBlocked = isBodyDisembarkBlocked(body);
+ body.nightSideRequired = isBodyNightSideRequired(body);
+ body.canDisembark = !isStar && !!body.landable && !body.disembarkBlocked;
+ body.disembarkBlockReason = body.disembarkBlocked ? 'HIGH_G' : (body.nightSideRequired ? 'HIGH_TEMP_NIGHT_SIDE' : '');
  body.canFirstFootfall = canBodyHaveFirstFootfall(body, inhabitedSys);
  body.firstFootfallEligible = body.canFirstFootfall && !body.wasFootfalled && !body.footfalledByCmdr;
  body.hasAtmoLandable = !isStar && !!body.landable && !!body.atmosphere && !/^(none|no atmosphere)$/i.test(String(body.atmosphere).trim());
@@ -997,6 +1015,7 @@ function refreshBodyValues(body, inhabitedSys = false) {
  const bio = estimateBodyBioValues(body, inhabitedSys);
  body.estBioBase = bio.base;
  body.estBioValue = bio.potential;
+ body.estBioUnreachable = bio.unreachable || 0;
  body.estBioExact = bio.exact;
  body.bioFirstBonus = bio.firstBonus;
  body.totalWorth = (body.estValue || 0) + (body.estBioValue || 0);
@@ -2365,7 +2384,15 @@ function enrichBodiesWithLiveExobio(sysName, bodiesList, inhabitedSys = false, i
  };
 
  // If confirmed by DSS or actual organic scans exist on this body, keep estBioBase/estBioValue synced with exact species values
- if ((hasGenuses || bDone.length > 0 || bActive.length > 0) && checklist.length > 0) {
+ if (b.disembarkBlocked) {
+  if (checklist.length > 0) {
+   const sumBase = checklist.reduce((s, item) => s + Number(item.baseValue || 0), 0);
+   if (sumBase > 0) b.estBioUnreachable = sumBase;
+  }
+  b.estBioBase = 0;
+  b.estBioValue = 0;
+  b.totalWorth = (b.estValue || 0);
+ } else if ((hasGenuses || bDone.length > 0 || bActive.length > 0) && checklist.length > 0) {
   let itemsForSum = checklist;
   if (!hasGenuses) {
     const scannedItems = checklist.filter(item => item.state === 'done' || item.state === 'sampling');
@@ -2406,9 +2433,10 @@ function enrichBodiesWithLiveExobio(sysName, bodiesList, inhabitedSys = false, i
  const isHighValueCarto = !suppressScanAdvice && rawHighValueCarto;
  const needsMap = !suppressScanAdvice && rawHighValueCarto && !b.mappedByCmdr;
  const hasBio = b.bioProgress.total > 0;
- const needsBio = !suppressScanAdvice && !isStar && hasBio && !b.bioProgress.complete;
+ const hasActionableBio = hasBio && !b.disembarkBlocked;
+ const needsBio = !suppressScanAdvice && !isStar && hasActionableBio && !b.bioProgress.complete;
  const highBio = !suppressScanAdvice && needsBio && Number(b.estBioValue || 0) >= 10000000;
- const done = !suppressScanAdvice && (rawHighValueCarto || hasBio) && !needsMap && !needsBio;
+ const done = !suppressScanAdvice && (rawHighValueCarto || hasActionableBio) && !needsMap && !needsBio;
 
  const reasons = [];
  if (!suppressScanAdvice) {
@@ -2495,7 +2523,7 @@ function getLedgerSummary() {
  const loggedSystems = allSystems.map(s => {
  const sBodies = Object.values(s.bodies || {});
  const cartoVal = sBodies.reduce((acc, b) => acc + (b.estValue || 0), 0);
- const bioEstVal = sBodies.reduce((acc, b) => acc + (b.estBioValue || 0), 0);
+ const bioEstVal = sBodies.reduce((acc, b) => acc + (isBodyDisembarkBlocked(b) ? 0 : (b.estBioValue || 0)), 0);
  const bioSigCount = sBodies.reduce((acc, b) => acc + Number(b.bioSignals || 0), 0);
  const exoSys = exoBySystem[s.systemName] || { count: 0, base: 0, first: 0, effective: 0 };
 
@@ -2782,6 +2810,8 @@ module.exports = {
  getReputationStanding,
  isSystemInhabited,
  isSystemPreChartedCore,
+ isBodyDisembarkBlocked,
+ isBodyNightSideRequired,
  canBodyHaveFirstFootfall,
  ingestExplorerEventsFromLines,
  syncAllHistoricalJournals,

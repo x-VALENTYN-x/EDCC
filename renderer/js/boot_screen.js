@@ -534,7 +534,7 @@
     if (bootStarted || bootCompleted) return;
     bootStarted = true;
 
-    // 1. Immediately unlock browser SpeechSynthesis & WebAudio inside the click gesture!
+    // 1. Immediately unlock browser SpeechSynthesis & WebAudio inside the click gesture
     unlockBrowserAudioOnGesture();
 
     const idleEl = document.getElementById('edBootIdleState');
@@ -550,62 +550,134 @@
     if (idleEl) idleEl.style.display = 'none';
     if (progEl) progEl.classList.add('is-active');
 
-    const DURATION_MS = 2050;
-    const startPerf = performance.now();
-    let telemetryKicked = false;
-
     const markReady = (el, label) => {
       if (!el || el.classList.contains('is-ready')) return;
       el.classList.add('is-ready');
-      el.innerText = `● ${label}`;
+      el.innerText = '● ' + label;
     };
 
-    const tick = (now) => {
-      const elapsed = now - startPerf;
-      const rawT = Math.max(0, Math.min(1, elapsed / DURATION_MS));
-      const eased = rawT < 0.85
-        ? (rawT / 0.85) * 0.90
-        : 0.90 + ((rawT - 0.85) / 0.15) * 0.10;
-      const pct = Math.min(100, Math.round(eased * 100));
+    const setFlavor = (txt) => {
+      if (flavorEl && txt && flavorEl.innerText !== txt) flavorEl.innerText = txt;
+    };
 
-      if (fillEl) fillEl.style.width = `${pct}%`;
-      if (pctEl) pctEl.innerText = `${pct}%`;
+    let displayPct = 4;
+    let targetPct = 14;
+    let allTasksFinished = false;
+    let bootFinalized = false;
+    const startPerf = performance.now();
+    const MIN_VISUAL_MS = 950;
+    const HARD_TIMEOUT_MS = 4600;
 
-      let activeFlavor = BOOT_FLAVOR_STEPS[0].text;
-      for (let i = 0; i < BOOT_FLAVOR_STEPS.length; i++) {
-        if (pct >= BOOT_FLAVOR_STEPS[i].pct) activeFlavor = BOOT_FLAVOR_STEPS[i].text;
+    // Resolve configured COVAS voice & core alert phrases for real disk-cache prewarm
+    let chosenVoiceName = '';
+    try {
+      const cfg = JSON.parse(localStorage.getItem('ed_covas_v2') || '{}');
+      if (cfg && cfg.voiceName) chosenVoiceName = String(cfg.voiceName);
+    } catch (_) {}
+
+    const prepTts = (s) => (typeof window.covasPrepareTextForTts === 'function' ? window.covasPrepareTextForTts(s) : s);
+    const CORE_PREWARM_PHRASES = (Array.isArray(window.ED_COVAS_CORE_PHRASES) && window.ED_COVAS_CORE_PHRASES.length > 0
+      ? window.ED_COVAS_CORE_PHRASES
+      : [
+          'Warning. Shields offline.',
+          'Shields online.',
+          'Warning. Thermal overload.',
+          'Warning. Interdiction detected.',
+          'Warning. Main fuel reserves below twenty percent.',
+          'Target shields offline.',
+          'Systems powering down. Fly safe.'
+        ]
+    ).map(prepTts);
+
+    let covasEnabled = true;
+    try {
+      const cfg = JSON.parse(localStorage.getItem('ed_covas_v2') || '{}');
+      if (cfg && cfg.enabled === false) covasEnabled = false;
+    } catch (_) {}
+
+    const safeFetchJson = (url, timeoutMs = 2400) => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = setTimeout(() => { try { if (ctrl) ctrl.abort(); } catch (_) {} }, timeoutMs);
+      return fetch(url, ctrl ? { signal: ctrl.signal } : {})
+        .then(r => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .finally(() => clearTimeout(timer));
+    };
+
+    // Real parallel subsystem preload pipeline
+    const taskTelemetry = safeFetchJson('/api/telemetry', 2400).then((data) => {
+      if (data && typeof data === 'object') {
+        try { if (typeof latestTelemetryPayload !== 'undefined') latestTelemetryPayload = data; } catch (_) {}
       }
-      if (flavorEl && flavorEl.innerText !== activeFlavor) {
-        flavorEl.innerText = activeFlavor;
+      markReady(chkLink, 'TELEMETRY');
+      targetPct = Math.max(targetPct, 34);
+      setFlavor(BOOT_FLAVOR_STEPS[1].text);
+      return data;
+    });
+
+    const taskRecords = safeFetchJson('/api/explorer/records', 2600).then((rec) => {
+      if (rec && rec.ok) {
+        window.explorerRecordsCache = rec;
+        window.explorerRecordsVersion = Number(rec.ledgerVersion || 0);
       }
+      markReady(chkCarto, 'CARTOGRAPHY');
+      targetPct = Math.max(targetPct, 58);
+      setFlavor(BOOT_FLAVOR_STEPS[2].text);
+      return rec;
+    });
 
-      if (pct >= 24) markReady(chkLink, 'TELEMETRY');
-      if (pct >= 48) markReady(chkCarto, 'CARTOGRAPHY');
-      if (pct >= 72) markReady(chkMap, 'SYSTEM MAP');
-      if (pct >= 88) markReady(chkCovas, 'COVAS AUDIO');
-
-      if (!telemetryKicked && elapsed >= 1350) {
-        telemetryKicked = true;
-        window.ED_BOOT_SCREEN_PENDING = false;
-        if (typeof connectToCockpit === 'function') {
-          connectToCockpit(true);
-        }
+    const taskFleet = safeFetchJson('/api/fleet', 2400).then((fl) => {
+      if (fl && fl.ok) {
+        window.autoFleetData = fl;
       }
+      markReady(chkMap, 'SYSTEM MAP');
+      targetPct = Math.max(targetPct, 78);
+      setFlavor(BOOT_FLAVOR_STEPS[3].text);
+      return fl;
+    });
 
-      if (rawT < 1) {
-        requestAnimationFrame(tick);
-        return;
+    // Prewarm the exact Startup Briefing once telemetry arrives, and queue static alerts in background
+    const taskCovas = taskTelemetry.then((telData) => {
+      if (!covasEnabled || typeof window.edTtsPrewarm !== 'function') {
+        return { ok: false, skipped: true };
       }
-
-      if (!telemetryKicked) {
-        telemetryKicked = true;
-        window.ED_BOOT_SCREEN_PENDING = false;
-        if (typeof connectToCockpit === 'function') {
-          connectToCockpit(true);
-        }
+      const priorityList = [];
+      if (telData && typeof window.prepareCovasStartupBriefing === 'function') {
+        const prep = window.prepareCovasStartupBriefing(telData);
+        if (prep && prep.ttsText) priorityList.push(prep.ttsText);
       }
+      return window.edTtsPrewarm(chosenVoiceName, priorityList, CORE_PREWARM_PHRASES);
+    }).then((res) => {
+      markReady(chkCovas, 'COVAS AUDIO');
+      targetPct = 100;
+      setFlavor(BOOT_FLAVOR_STEPS[4].text);
+      return res;
+    });
 
+    const safetyCap = new Promise((resolve) => setTimeout(resolve, HARD_TIMEOUT_MS));
+    Promise.race([
+      Promise.allSettled([taskTelemetry, taskRecords, taskFleet, taskCovas]),
+      safetyCap
+    ]).then(() => {
+      markReady(chkLink, 'TELEMETRY');
+      markReady(chkCarto, 'CARTOGRAPHY');
+      markReady(chkMap, 'SYSTEM MAP');
+      markReady(chkCovas, 'COVAS AUDIO');
+      targetPct = 100;
+      setFlavor(BOOT_FLAVOR_STEPS[4].text);
+      allTasksFinished = true;
+    });
+
+    const finalizeBoot = () => {
+      if (bootFinalized) return;
+      bootFinalized = true;
       bootCompleted = true;
+      window.ED_BOOT_SCREEN_PENDING = false;
+
+      if (typeof connectToCockpit === 'function') {
+        connectToCockpit(true);
+      }
+
       const overlay = document.getElementById('edBootOverlay');
       if (overlay) {
         overlay.classList.add('is-fading');
@@ -617,8 +689,31 @@
             });
           }
           if (typeof updateHeader === 'function') updateHeader();
-        }, 360);
+        }, 320);
       }
+    };
+
+    const tick = (now) => {
+      const elapsed = now - startPerf;
+      const goal = allTasksFinished ? 100 : Math.min(94, targetPct);
+      displayPct += (goal - displayPct) * 0.16;
+      if (allTasksFinished && displayPct > 98.5) displayPct = 100;
+      const pctInt = Math.min(100, Math.max(0, Math.round(displayPct)));
+
+      if (fillEl) fillEl.style.width = pctInt + '%';
+      if (pctEl) pctEl.innerText = pctInt + '%';
+
+      if (allTasksFinished && pctInt >= 100 && elapsed >= MIN_VISUAL_MS) {
+        finalizeBoot();
+        return;
+      }
+      if (elapsed >= HARD_TIMEOUT_MS + 400) {
+        if (fillEl) fillEl.style.width = '100%';
+        if (pctEl) pctEl.innerText = '100%';
+        finalizeBoot();
+        return;
+      }
+      requestAnimationFrame(tick);
     };
 
     requestAnimationFrame(tick);

@@ -1,4 +1,4 @@
-// Cloud Voices Shim for Electron (Google foreign voices + Edge Neural male/female voices via /api/tts)
+// Curated English Edge Neural COVAS Voices Shim (+ Windows SAPI offline fallback)
 (function () {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return;
   if (window.__edGoogleTtsShimLoaded) return;
@@ -6,40 +6,41 @@
 
   const CLOUD_VOICES = [
     { name: 'Neural UK English Male (Ryan) [RECOMMENDED]', lang: 'en-GB', voiceURI: 'Neural UK English Male (Ryan) [RECOMMENDED]', localService: false, default: true, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'en-GB-RyanNeural' },
-    // Engels (vrouwelijk & mannelijk)
-    { name: 'Google UK English Female', lang: 'en-GB', voiceURI: 'Google UK English Female', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'en-GB' },
     { name: 'Neural UK English Female (Sonia)', lang: 'en-GB', voiceURI: 'Neural UK English Female (Sonia)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'en-GB-SoniaNeural' },
-    { name: 'Google US English', lang: 'en-US', voiceURI: 'Google US English', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'en-US' },
+    { name: 'Neural UK English Female (Libby)', lang: 'en-GB', voiceURI: 'Neural UK English Female (Libby)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'en-GB-LibbyNeural' },
     { name: 'Neural US English Male (Guy)', lang: 'en-US', voiceURI: 'Neural US English Male (Guy)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'en-US-GuyNeural' },
-    { name: 'Google Australian English', lang: 'en-AU', voiceURI: 'Google Australian English', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'en-AU' },
+    { name: 'Neural US English Female (Aria)', lang: 'en-US', voiceURI: 'Neural US English Female (Aria)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'en-US-AriaNeural' },
     { name: 'Neural Australian Male (William)', lang: 'en-AU', voiceURI: 'Neural Australian Male (William)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'en-AU-WilliamNeural' },
-    // Nederlands & Europees (Google + mannelijke Neural-varianten)
-    { name: 'Google Nederlands', lang: 'nl-NL', voiceURI: 'Google Nederlands', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'nl' },
-    { name: 'Neural Nederlands Male (Maarten)', lang: 'nl-NL', voiceURI: 'Neural Nederlands Male (Maarten)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'nl-NL-MaartenNeural' },
-    { name: 'Google Deutsch', lang: 'de-DE', voiceURI: 'Google Deutsch', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'de' },
-    { name: 'Neural Deutsch Male (Conrad)', lang: 'de-DE', voiceURI: 'Neural Deutsch Male (Conrad)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'de-DE-ConradNeural' },
-    { name: 'Google Français', lang: 'fr-FR', voiceURI: 'Google Français', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'fr' },
-    { name: 'Neural Français Male (Henri)', lang: 'fr-FR', voiceURI: 'Neural Français Male (Henri)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'fr-FR-HenriNeural' },
-    { name: 'Google español', lang: 'es-ES', voiceURI: 'Google español', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'es' },
-    { name: 'Neural Español Male (Alvaro)', lang: 'es-ES', voiceURI: 'Neural Español Male (Alvaro)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'es-ES-AlvaroNeural' },
-    { name: 'Google español de Estados Unidos', lang: 'es-US', voiceURI: 'Google español de Estados Unidos', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'es-US' },
-    { name: 'Google italiano', lang: 'it-IT', voiceURI: 'Google italiano', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'it' },
-    { name: 'Neural Italiano Male (Diego)', lang: 'it-IT', voiceURI: 'Neural Italiano Male (Diego)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'it-IT-DiegoNeural' },
-    { name: 'Google português do Brasil', lang: 'pt-BR', voiceURI: 'Google português do Brasil', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'pt-BR' },
-    { name: 'Google polski', lang: 'pl-PL', voiceURI: 'Google polski', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'pl' },
-    { name: 'Google русский', lang: 'ru-RU', voiceURI: 'Google русский', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'ru' },
-    { name: 'Neural Русский Male (Dmitry)', lang: 'ru-RU', voiceURI: 'Neural Русский Male (Dmitry)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'ru-RU-DmitryNeural' },
-    { name: 'Google Svenska', lang: 'sv-SE', voiceURI: 'Google Svenska', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'sv' },
-    { name: 'Google Türkçe', lang: 'tr-TR', voiceURI: 'Google Türkçe', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'tr' },
-    // Overige wereldwijde Google-stemmen
-    { name: 'Google 日本語', lang: 'ja-JP', voiceURI: 'Google 日本語', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'ja' },
-    { name: 'Neural 日本語 Male (Keita)', lang: 'ja-JP', voiceURI: 'Neural 日本語 Male (Keita)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'ja-JP-KeitaNeural' },
-    { name: 'Google 한국의', lang: 'ko-KR', voiceURI: 'Google 한국의', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'ko' },
-    { name: 'Google 普通话（中国大陆）', lang: 'zh-CN', voiceURI: 'Google 普通话（中国大陆）', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'zh-CN' },
-    { name: 'Google 國語（臺灣）', lang: 'zh-TW', voiceURI: 'Google 國語（臺灣）', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'zh-TW' },
-    { name: 'Google हिन्दी', lang: 'hi-IN', voiceURI: 'Google हिन्दी', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'hi' },
-    { name: 'Google Bahasa Indonesia', lang: 'id-ID', voiceURI: 'Google Bahasa Indonesia', localService: false, default: false, _isCloudVoice: true, _engine: 'google', _ttsLang: 'id' }
+    { name: 'Neural Australian Female (Natasha)', lang: 'en-AU', voiceURI: 'Neural Australian Female (Natasha)', localService: false, default: false, _isCloudVoice: true, _engine: 'edge', _edgeVoice: 'en-AU-NatashaNeural' }
   ];
+
+  window.edResolveEdgeVoiceId = function (voiceName) {
+    const clean = String(voiceName || '').trim();
+    if (clean) {
+      const exact = CLOUD_VOICES.find(v => v.name === clean || v._edgeVoice === clean);
+      if (exact) return exact._edgeVoice;
+    }
+    return 'en-GB-RyanNeural';
+  };
+
+  window.edTtsPrewarm = async function (voiceName, priorityPhrases = [], backgroundPhrases = []) {
+    const edgeVoice = window.edResolveEdgeVoiceId(voiceName);
+    try {
+      const res = await fetch('/api/tts/prewarm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          voice: edgeVoice,
+          priorityPhrases: Array.isArray(priorityPhrases) ? priorityPhrases : [],
+          backgroundPhrases: Array.isArray(backgroundPhrases) ? backgroundPhrases : []
+        })
+      });
+      if (!res.ok) return { ok: false };
+      return await res.json();
+    } catch (e) {
+      return { ok: false, offline: true };
+    }
+  };
 
   const synth = window.speechSynthesis;
   const origGetVoices = synth.getVoices.bind(synth);
@@ -120,11 +121,12 @@
     }
   }
 
+  // Expose curated English Edge Neural voices first, followed only by English Windows offline fallback voices
   synth.getVoices = function () {
     const nativeVoices = origGetVoices() || [];
-    const existing = new Set(nativeVoices.map(v => v.name));
-    const extra = CLOUD_VOICES.filter(v => !existing.has(v.name));
-    return [...extra, ...nativeVoices];
+    const cloudNames = new Set(CLOUD_VOICES.map(v => v.name));
+    const englishNative = nativeVoices.filter(v => /^en\b/i.test(String(v.lang || '')) && !cloudNames.has(v.name));
+    return [...CLOUD_VOICES, ...englishNative];
   };
 
   synth.cancel = function () {
@@ -138,7 +140,8 @@
       return origSpeak(utter);
     }
 
-    const chunks = splitChunks(utter.text, 175);
+    const maxChunkLen = v._engine === 'edge' ? 950 : 175;
+    const chunks = splitChunks(utter.text, maxChunkLen);
     if (chunks.length === 0) {
       setTimeout(() => {
         try { utter.dispatchEvent(new Event('start')); } catch (e) {}
@@ -195,6 +198,6 @@
     playNext(0);
   };
 
-  setTimeout(() => { try { synth.dispatchEvent(new Event('voiceschanged')); } catch (e) {} }, 350);
-  setTimeout(() => { try { synth.dispatchEvent(new Event('voiceschanged')); } catch (e) {} }, 1000);
+  setTimeout(() => { try { synth.dispatchEvent(new Event('voiceschanged')); } catch (e) {} }, 250);
+  setTimeout(() => { try { synth.dispatchEvent(new Event('voiceschanged')); } catch (e) {} }, 900);
 })();

@@ -1525,7 +1525,8 @@ async function pollCockpitData() {
     const isDocked = (flagsNow & 1) !== 0;
     const onExplorer = !!document.getElementById('explorerViewRoot');
 
-    if (hasTarget || onSurface || hasActiveBio) nextDelay = 500;
+    if (onSurface) nextDelay = 250;
+    else if (hasTarget || hasActiveBio) nextDelay = 500;
     else if (onExplorer) nextDelay = 1000;
     else if (isDocked) nextDelay = 1500;
     else nextDelay = 1000;
@@ -1667,7 +1668,8 @@ async function pollCockpitData() {
     if (statusData) {
       let flags = statusData.Flags || 0;
       const hasLatLon = (flags & 2097152) !== 0;
-      const inSrv = (flags & 67108864) !== 0;
+      const inSlv = (flags2Now & 4194304) !== 0;
+      const inSrv = ((flags & 67108864) !== 0) && !inSlv;
 
       const prevMot = window._edLiveSurfaceMotion || { hasLatLon: false, gndSpeed: 0, vertSpeed: 0, lastUpdateWallMs: 0 };
       let gndSpeed = 0;
@@ -1682,24 +1684,27 @@ async function pollCockpitData() {
         const radius = Number(statusData.PlanetRadius || 1000000);
 
         if (prevSurfaceSample) {
-          const dt = (nowMs - prevSurfaceSample.time) / 1000;
+          const tsDt = (nowMs - prevSurfaceSample.time) / 1000;
+          const wallDt = (wallNowMs - (prevSurfaceSample.wallTime || wallNowMs)) / 1000;
+          const posChanged = (curAlt !== prevSurfaceSample.alt) || (curLat !== prevSurfaceSample.lat) || (curLon !== prevSurfaceSample.lon);
+          const dt = tsDt > 0.15 ? tsDt : (posChanged && wallDt > 0.18 ? wallDt : 0);
           if (dt > 0.15 && dt < 6) {
             const dist = calcSurfaceDistanceMeters(prevSurfaceSample.lat, prevSurfaceSample.lon, curLat, curLon, radius);
             const rawSpd = dist / dt;
             const rawV = (curAlt - prevSurfaceSample.alt) / dt;
-            const cleanSpd = (rawSpd < 3000) ? (rawSpd < 0.25 ? 0 : rawSpd) : prevMot.gndSpeed;
-            const cleanV = (Math.abs(rawV) < 1500) ? (Math.abs(rawV) < 0.15 ? 0 : rawV) : prevMot.vertSpeed;
+            const cleanSpd = (rawSpd < 50000) ? (rawSpd < 0.2 ? 0 : rawSpd) : prevMot.gndSpeed;
+            const cleanV = (Math.abs(rawV) < 25000) ? (Math.abs(rawV) < 0.1 ? 0 : rawV) : prevMot.vertSpeed;
 
-            gndSpeed = prevMot.hasLatLon ? (prevMot.gndSpeed * 0.30 + cleanSpd * 0.70) : cleanSpd;
-            vertSpeed = prevMot.hasLatLon ? (prevMot.vertSpeed * 0.30 + cleanV * 0.70) : cleanV;
+            gndSpeed = prevMot.hasLatLon ? (prevMot.gndSpeed * 0.15 + cleanSpd * 0.85) : cleanSpd;
+            vertSpeed = prevMot.hasLatLon ? (prevMot.vertSpeed * 0.15 + cleanV * 0.85) : cleanV;
             if (cleanSpd === 0 && gndSpeed < 0.4) gndSpeed = 0;
             if (cleanV === 0 && Math.abs(vertSpeed) < 0.2) vertSpeed = 0;
 
-            prevSurfaceSample = { lat: curLat, lon: curLon, alt: curAlt, time: nowMs };
+            prevSurfaceSample = { lat: curLat, lon: curLon, alt: curAlt, time: nowMs, wallTime: wallNowMs };
             prevMot.lastUpdateWallMs = wallNowMs;
           } else if (dt <= 0.15) {
             const staleSec = (wallNowMs - (prevMot.lastUpdateWallMs || wallNowMs)) / 1000;
-            if (staleSec < 3.5) {
+            if (staleSec < 2.0) {
               gndSpeed = prevMot.gndSpeed || 0;
               vertSpeed = prevMot.vertSpeed || 0;
             } else {
@@ -1707,11 +1712,11 @@ async function pollCockpitData() {
               vertSpeed = 0;
             }
           } else {
-            prevSurfaceSample = { lat: curLat, lon: curLon, alt: curAlt, time: nowMs };
+            prevSurfaceSample = { lat: curLat, lon: curLon, alt: curAlt, time: nowMs, wallTime: wallNowMs };
             prevMot.lastUpdateWallMs = wallNowMs;
           }
         } else {
-          prevSurfaceSample = { lat: curLat, lon: curLon, alt: curAlt, time: nowMs };
+          prevSurfaceSample = { lat: curLat, lon: curLon, alt: curAlt, time: nowMs, wallTime: wallNowMs };
           prevMot.lastUpdateWallMs = wallNowMs;
         }
       } else {
@@ -1791,9 +1796,9 @@ async function pollCockpitData() {
         const fuelLabelEl = document.getElementById('fuelLabel');
         let current = Number(statusData.Fuel.FuelMain || 0);
         let maxTank;
-        const fuelCtxKey = inSrv
-          ? 'SRV'
-          : `SHIP|${cachedJournalState.latestLoadout?.ShipID ?? cachedJournalState.currentShip ?? ''}`;
+        const fuelCtxKey = inSlv
+          ? 'SLV'
+          : (inSrv ? 'SRV' : `SHIP|${cachedJournalState.latestLoadout?.ShipID ?? cachedJournalState.currentShip ?? ''}`);
         if (window._edFuelPrevContextKey !== fuelCtxKey) {
           window._edFuelPrevContextKey = fuelCtxKey;
           window._edPrevMainFuel = undefined;
@@ -1801,8 +1806,11 @@ async function pollCockpitData() {
           window._edFuelDeltaRefuelUntil = 0;
           window._edFuelScoopRate = 0;
         }
-        if (inSrv) {
-          if (fuelLabelEl) fuelLabelEl.innerText = 'SRV FUEL';
+        if (inSrv || inSlv) {
+          if (fuelLabelEl) fuelLabelEl.innerText = inSlv ? 'SLV FUEL' : 'SRV FUEL';
+          current = Number(statusData.Fuel.FuelMain || 0) > 0
+            ? Number(statusData.Fuel.FuelMain)
+            : Number(statusData.Fuel.FuelReservoir || 0);
           maxTank = Math.max(0.5, current);
           const pct = Math.min((current / maxTank) * 100, 100);
           document.getElementById('fuelText').innerText = `${current.toFixed(2)} / ${maxTank.toFixed(2)} T`;

@@ -92,6 +92,38 @@ function rpEsc(str) {
     .replace(/>/g, '&gt;');
 }
 
+function rpCleanSysName(val, fallback = '') {
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (s && !/^\[object\s+[^\]]+\]$/i.test(s)) return s;
+  } else if (val && typeof val === 'object') {
+    const nested = val.name || val.system || val.system_name || val.StarSystem || val.label || '';
+    if (typeof nested === 'string') {
+      const s = nested.trim();
+      if (s && !/^\[object\s+[^\]]+\]$/i.test(s)) return s;
+    }
+  }
+  if (typeof fallback === 'string') {
+    const fb = fallback.trim();
+    if (fb && !/^\[object\s+[^\]]+\]$/i.test(fb)) return fb;
+  }
+  return '';
+}
+
+function rpSanitizeRouteObj(routeObj, fallbackFrom = '', fallbackTo = '') {
+  if (!routeObj || typeof routeObj !== 'object') return routeObj;
+  const jumps = Array.isArray(routeObj.jumps) ? routeObj.jumps : [];
+  jumps.forEach(wp => {
+    if (wp && typeof wp === 'object') {
+      wp.system = rpCleanSysName(wp.system, rpCleanSysName(wp.name || wp.system_name, 'Unknown System'));
+    }
+  });
+  const lastWpSys = jumps.length > 0 ? rpCleanSysName(jumps[jumps.length - 1]?.system) : '';
+  routeObj.from = rpCleanSysName(routeObj.from, fallbackFrom) || 'Start';
+  routeObj.to = rpCleanSysName(routeObj.to, lastWpSys || fallbackTo) || 'Destination';
+  return routeObj;
+}
+
 function rpCalcJumpRange(optMass, totalMass, maxFuel, fuelMult, fuelPower, rangeBoost) {
   const m = Math.max(10, Number(totalMass || 0));
   const om = Math.max(1, Number(optMass || 0));
@@ -122,7 +154,7 @@ function loadActiveSpanshRoute() {
   try {
     const raw = JSON.parse(localStorage.getItem(SPANSH_ACTIVE_ROUTE_KEY));
     if (raw && typeof raw === 'object' && Array.isArray(raw.jumps) && raw.jumps.length > 0) {
-      return raw;
+      return rpSanitizeRouteObj(raw);
     }
   } catch (e) {}
   return null;
@@ -141,7 +173,7 @@ function saveActiveSpanshRoute(routeObj) {
 function loadSavedSpanshRoutes() {
   try {
     const raw = JSON.parse(localStorage.getItem(SPANSH_SAVED_ROUTES_KEY));
-    if (Array.isArray(raw)) return raw.slice(0, 6);
+    if (Array.isArray(raw)) return raw.slice(0, 6).map(r => rpSanitizeRouteObj(r));
   } catch (e) {}
   return [];
 }
@@ -734,7 +766,7 @@ async function pollSpanshRouteJob(jobId, mode, attempt) {
       rpState.plotError = '';
 
       const safetyMargin = Math.max(0, Number(rpState.prefs.safetyMarginLy || 0));
-      const routeObj = {
+      const routeObj = rpSanitizeRouteObj({
         ...json.route,
         id: `sp_${Date.now()}`,
         createdAt: new Date().toISOString(),
@@ -742,7 +774,7 @@ async function pollSpanshRouteJob(jobId, mode, attempt) {
         rangeLy: Number(Math.max(1.5, Number(rpState.form.range || 0) - safetyMargin).toFixed(2)),
         tankSize: Math.max(2, Number(rpState.form.tankSize || 32)),
         superchargeMultiplier: Number(rpState.prefs.superchargeMultiplier || 4)
-      };
+      }, rpState.form.from, rpState.form.to);
       rpState.previewRoute = routeObj;
       addRouteToSavedHistory(routeObj);
       // Automatically activate the newly calculated route on the Dashboard HUD
@@ -781,7 +813,7 @@ function activateSpanshRouteOnHud(usePreview = true) {
   const src = usePreview ? (rpState.previewRoute || rpState.activeRoute) : rpState.activeRoute;
   if (!src || !Array.isArray(src.jumps) || src.jumps.length === 0) return;
 
-  const cloned = JSON.parse(JSON.stringify(src));
+  const cloned = rpSanitizeRouteObj(JSON.parse(JSON.stringify(src)), rpState.form.from, rpState.form.to);
   if (cloned.currentIndex === undefined || cloned.currentIndex >= cloned.jumps.length) {
     cloned.currentIndex = 0;
   }
@@ -790,6 +822,7 @@ function activateSpanshRouteOnHud(usePreview = true) {
   saveActiveSpanshRoute(cloned);
 
   // Switch Dashboard Navigation & Route panel to SPANSH automatically
+  window._userForcedEmptySpanshTab = false;
   window.navRouteSource = 'spansh';
   try { localStorage.setItem('ed_nav_route_source', 'spansh'); } catch (e) {}
 
@@ -801,8 +834,9 @@ function activateSpanshRouteOnHud(usePreview = true) {
 
   if (rpState.prefs.covasCallouts && nextWp && typeof window.covasSpeakNow === 'function') {
     const tag = nextWp.isNeutron ? ' Neutron supercharge.' : (nextWp.mustRefuel ? ' Refuel stop.' : '');
+    const destSpoken = rpCleanSysName(cloned.to, cloned.jumps[cloned.jumps.length - 1]?.system || 'destination');
     window.covasSpeakNow(
-      `Route plotted to ${cloned.to}. ${cloned.totalJumps} jumps. First waypoint${rpState.prefs.autoCopy ? ' copied' : ''}: ${nextWp.system}.${tag}`,
+      `Route plotted to ${destSpoken}. ${cloned.totalJumps} jumps. First waypoint${rpState.prefs.autoCopy ? ' copied' : ''}: ${nextWp.system}.${tag}`,
       'info'
     );
   }
@@ -817,14 +851,17 @@ function clearActiveSpanshRoute() {
   rpState.activeRoute = null;
   rpState.previewRoute = null;
   saveActiveSpanshRoute(null);
+  window._userForcedEmptySpanshTab = false;
   window.navRouteSource = 'ingame';
   try { localStorage.setItem('ed_nav_route_source', 'ingame'); } catch (e) {}
   refreshRoutePlotterPanels();
   syncNavRouteSourceTabs();
-  if (typeof renderActiveNavRoute === 'function' && typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
-    const routeBox = document.getElementById('navRouteInfo');
-    if (routeBox) routeBox.dataset.lastRenderHtml = '';
-    renderActiveNavRoute(latestTelemetryPayload.navRoute, cachedJournalState.currentSystem || 'UNKNOWN');
+  const routeBox = document.getElementById('navRouteInfo');
+  if (routeBox) routeBox.dataset.lastRenderHtml = '';
+  if (typeof renderActiveNavRoute === 'function') {
+    const navData = (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) ? latestTelemetryPayload.navRoute : null;
+    const curSys = (typeof cachedJournalState !== 'undefined' && cachedJournalState?.currentSystem) ? cachedJournalState.currentSystem : 'UNKNOWN';
+    renderActiveNavRoute(navData, curSys);
   }
 }
 window.clearActiveSpanshRoute = clearActiveSpanshRoute;
@@ -1069,10 +1106,12 @@ function renderSpanshHudRoute() {
   const autoOn = !!rpState.prefs.autoCopy;
   const copiedRecently = rpState.lastCopiedText && (Date.now() - rpState.lastCopiedAt < 12000);
 
+  rpSanitizeRouteObj(r);
+  const destLabel = String(r.to || 'DESTINATION').toUpperCase();
   const headerBar = `
     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px; flex-wrap:wrap; flex-shrink:0;">
       <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-        Dest: <b style="color:#fff;">${rpEsc(r.to.toUpperCase())}</b>
+        Dest: <b style="color:#fff;">${rpEsc(destLabel)}</b>
         <span style="color:#8fa3bc; font-size:9.5px; margin-left:4px;">[${r.mode === 'galaxy' ? 'GALAXY' : 'NEUTRON'}]</span>
       </span>
       <span style="display:inline-flex; align-items:center; gap:5px; flex-shrink:0;">
@@ -1085,8 +1124,9 @@ function renderSpanshHudRoute() {
   let nextBanner = '';
   if (isComplete) {
     nextBanner = `
-      <div style="padding:6px 8px; border:1px solid var(--ed-green); background:rgba(0,255,102,0.10); color:var(--ed-green); font-weight:bold; margin-bottom:5px; flex-shrink:0;">
-        ✓ ARRIVED AT ${rpEsc(r.to.toUpperCase())}
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:5px 8px; border:1px solid var(--ed-green); background:rgba(0,255,102,0.10); color:var(--ed-green); font-weight:bold; margin-bottom:5px; flex-shrink:0;">
+        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">✓ ARRIVED AT ${rpEsc(destLabel)}</span>
+        <button type="button" class="btn btn-danger btn-small" style="padding:1px 6px; font-size:9.5px; flex-shrink:0;" onclick="clearActiveSpanshRoute()" title="Dismiss completed route &amp; return to Active Route">✕ CLEAR</button>
       </div>
     `;
   } else if (nextWp) {
@@ -1109,6 +1149,9 @@ function renderSpanshHudRoute() {
           </button>
           <button type="button" class="btn ${autoOn ? '' : 'btn-outline'} btn-small" style="padding:2px 7px; font-size:9.5px; ${autoOn ? 'border-color:var(--ed-green); color:#04101a; background:var(--ed-green);' : ''}" onclick="toggleSpanshAutoCopy()" title="Toggle automatic clipboard copy on arrival at each waypoint">
             ${autoOn ? 'AUTO-COPY: ON' : 'MANUAL COPY'}
+          </button>
+          <button type="button" class="btn btn-danger btn-small" style="padding:2px 7px; font-size:9.5px;" onclick="clearActiveSpanshRoute()" title="Deactivate active Galaxy Plotter route from HUD (stays saved under Recent Plotted Routes)">
+            ✕ STOP
           </button>
           <button type="button" class="btn btn-outline btn-small" style="padding:2px 6px; font-size:9.5px; margin-left:auto;" onclick="setSpanshRouteProgressIndex(${curIdx + 1}, true)" title="Skip to next waypoint">SKIP ▸</button>
         </div>

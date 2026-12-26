@@ -203,131 +203,299 @@ function handleHttpRequest(req, res) {
   }
 
   // Runtime environment & path diagnostics
-  // Google TTS proxy for Electron COVAS (with in-memory cache + offline fallback)
-if (!global._edPrewarmRyan) {
-  global._edPrewarmRyan = async () => {
-    if (global._edWarmRyanLock || (global._edWarmRyan && (Date.now() - global._edWarmRyan.ts) < 18000)) return;
-    global._edWarmRyanLock = true;
-    try {
+  // Edge Neural & Cloud TTS Engine (1000-char stream, RAM + persistent disk cache, per-voice prewarm)
+  const _crypto = require('crypto');
+  const TTS_DISK_CACHE_DIR = path.join(USERDATA_DIR, 'tts_cache');
+  const TTS_RAM_LIMIT = 120;
+  const TTS_DISK_LIMIT = 260;
+
+  if (!global._edTtsEngineInit) {
+    global._edTtsEngineInit = true;
+    global._edTtsCache = global._edTtsCache || new Map();
+    global._edWarmEdgePool = new Map();
+    global._edWarmEdgeLocks = new Set();
+
+    try { fs.mkdirSync(TTS_DISK_CACHE_DIR, { recursive: true }); } catch (_) {}
+
+    global._edTtsDiskFile = (cacheKey) => {
+      const h = _crypto.createHash('sha1').update(cacheKey).digest('hex');
+      return path.join(TTS_DISK_CACHE_DIR, h + '.mp3');
+    };
+
+    global._edTtsReadCache = (cacheKey) => {
+      if (global._edTtsCache.has(cacheKey)) return global._edTtsCache.get(cacheKey);
+      try {
+        const fp = global._edTtsDiskFile(cacheKey);
+        if (fs.existsSync(fp)) {
+          const buf = fs.readFileSync(fp);
+          if (buf && buf.length > 0) {
+            if (global._edTtsCache.size >= TTS_RAM_LIMIT) {
+              global._edTtsCache.delete(global._edTtsCache.keys().next().value);
+            }
+            global._edTtsCache.set(cacheKey, buf);
+            return buf;
+          }
+        }
+      } catch (_) {}
+      return null;
+    };
+
+    global._edTtsWriteCache = (cacheKey, buf) => {
+      if (!buf || !buf.length) return;
+      if (global._edTtsCache.size >= TTS_RAM_LIMIT) {
+        global._edTtsCache.delete(global._edTtsCache.keys().next().value);
+      }
+      global._edTtsCache.set(cacheKey, buf);
+      try {
+        fs.mkdirSync(TTS_DISK_CACHE_DIR, { recursive: true });
+        const fp = global._edTtsDiskFile(cacheKey);
+        fs.writeFile(fp, buf, () => {
+          // Prune oldest cached clips if disk cache grows past limit
+          fs.readdir(TTS_DISK_CACHE_DIR, (err, files) => {
+            if (err || !Array.isArray(files) || files.length <= TTS_DISK_LIMIT) return;
+            const mp3s = files.filter(f => f.endsWith('.mp3')).map(f => {
+              const full = path.join(TTS_DISK_CACHE_DIR, f);
+              try { return { full, mt: fs.statSync(full).mtimeMs }; } catch (_) { return null; }
+            }).filter(Boolean).sort((a, b) => a.mt - b.mt);
+            const drop = mp3s.slice(0, Math.max(0, mp3s.length - TTS_DISK_LIMIT));
+            drop.forEach(d => { try { fs.unlinkSync(d.full); } catch (_) {} });
+          });
+        });
+      } catch (_) {}
+    };
+
+    global._edPrewarmEdgeVoice = async (voiceId = 'en-GB-RyanNeural') => {
+      const v = String(voiceId || 'en-GB-RyanNeural').replace(/[^a-zA-Z0-9-]/g, '') || 'en-GB-RyanNeural';
+      const existing = global._edWarmEdgePool.get(v);
+      if (global._edWarmEdgeLocks.has(v) || (existing && (Date.now() - existing.ts) < 18000)) return true;
+      global._edWarmEdgeLocks.add(v);
+      let ok = false;
+      try {
+        const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
+        const t = new MsEdgeTTS();
+        await t.setMetadata(v, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+        global._edWarmEdgePool.set(v, { tts: t, ts: Date.now() });
+        ok = true;
+      } catch (_) {}
+      global._edWarmEdgeLocks.delete(v);
+      return ok;
+    };
+
+    global._edTakeOrCreateEdgeTts = async (voiceId) => {
       const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
-      const t = new MsEdgeTTS();
-      await t.setMetadata('en-GB-RyanNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-      global._edWarmRyan = { tts: t, ts: Date.now() };
-    } catch (_) {}
-    global._edWarmRyanLock = false;
-  };
-  setTimeout(() => { global._edPrewarmRyan(); }, 500);
-}
-if (cleanUrl === '/api/tts' && req.method === 'GET') {
-  const _https = require('https');
-  const ttsUrl = new URL(req.url, 'http://localhost');
-  const engine = (ttsUrl.searchParams.get('engine') || 'google').toLowerCase();
-  const q = (ttsUrl.searchParams.get('q') || '').trim().slice(0, 200);
-  const tl = (ttsUrl.searchParams.get('tl') || 'en-GB').replace(/[^a-zA-Z0-9-]/g, '') || 'en-GB';
-  const voice = (ttsUrl.searchParams.get('voice') || '').replace(/[^a-zA-Z0-9-]/g, '');
-  if (!q) { res.writeHead(400); return res.end('Missing text'); }
-  global._edTtsCache = global._edTtsCache || new Map();
-  const cacheKey = engine + '|' + (engine === 'edge' ? voice : tl) + '|' + q;
-  if (global._edTtsCache.has(cacheKey)) {
-    const buf = global._edTtsCache.get(cacheKey);
-    res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=3600' });
-    return res.end(buf);
-  }
-  if (engine === 'edge' && voice) {
-    let MsEdgeTTS, OUTPUT_FORMAT;
-    try {
-      ({ MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts'));
-    } catch (e) {
-      res.writeHead(503); return res.end('msedge-tts not installed');
-    }
-    (async () => {
+      const warm = global._edWarmEdgePool.get(voiceId);
+      if (warm && (Date.now() - warm.ts) < 20000) {
+        global._edWarmEdgePool.delete(voiceId);
+        setTimeout(() => { global._edPrewarmEdgeVoice(voiceId); }, 250);
+        return warm.tts;
+      }
+      const tts = new MsEdgeTTS();
+      await tts.setMetadata(voiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      setTimeout(() => { global._edPrewarmEdgeVoice(voiceId); }, 400);
+      return tts;
+    };
+
+    global._edSynthesizeEdgeToBuffer = async (voiceId, text, timeoutMs = 8500) => {
       let tts = null;
       try {
-        if (voice === 'en-GB-RyanNeural' && global._edWarmRyan && (Date.now() - global._edWarmRyan.ts) < 20000) {
-          tts = global._edWarmRyan.tts;
-          global._edWarmRyan = null;
-          setTimeout(() => { if (global._edPrewarmRyan) global._edPrewarmRyan(); }, 250);
-        } else {
-          tts = new MsEdgeTTS();
-          await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-        }
-        const safeQ = q.replace(/&/g, ' and ').replace(/[<>]/g, ' ');
+        tts = await global._edTakeOrCreateEdgeTts(voiceId);
+        const safeQ = String(text || '').replace(/&/g, ' and ').replace(/[<>]/g, ' ');
         const out = tts.toStream(safeQ);
         const stream = (out && out.audioStream) ? out.audioStream : out;
         const chunks = [];
-        let headersWritten = false;
         await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('Edge TTS timeout')), 10000);
-          stream.on('data', (c) => {
-            chunks.push(c);
-            if (!headersWritten && !res.headersSent) {
-              headersWritten = true;
-              res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-cache' });
-            }
-            if (headersWritten && !res.writableEnded) res.write(c);
-          });
+          const timer = setTimeout(() => reject(new Error('Edge TTS timeout')), timeoutMs);
+          stream.on('data', (c) => chunks.push(c));
           stream.on('end', () => { clearTimeout(timer); resolve(); });
           stream.on('error', (err) => { clearTimeout(timer); reject(err); });
         });
-        const buf = Buffer.concat(chunks);
-        if (buf.length) {
-          if (global._edTtsCache.size >= 80) {
-            global._edTtsCache.delete(global._edTtsCache.keys().next().value);
-          }
-          global._edTtsCache.set(cacheKey, buf);
-        }
-        if (headersWritten && !res.writableEnded) res.end();
-        else if (!res.headersSent) { res.writeHead(502); res.end('Empty Edge TTS audio'); }
-      } catch (err) {
-        if (!res.headersSent) { res.writeHead(502); res.end('Edge TTS failed'); }
-        else if (!res.writableEnded) res.end();
+        return Buffer.concat(chunks);
       } finally {
         try { if (tts && typeof tts.close === 'function') tts.close(); } catch (_) {}
       }
-    })();
+    };
+
+    setTimeout(() => { global._edPrewarmEdgeVoice('en-GB-RyanNeural'); }, 450);
+  }
+
+  if (!global._edQueueTtsBackgroundFill) {
+    global._edTtsBgActive = new Set();
+    global._edQueueTtsBackgroundFill = (voiceId, list) => {
+      const v = String(voiceId || 'en-GB-RyanNeural').replace(/[^a-zA-Z0-9-]/g, '') || 'en-GB-RyanNeural';
+      const items = (Array.isArray(list) ? list : [])
+        .map(p => String(p || '').trim().slice(0, 950))
+        .filter(Boolean)
+        .slice(0, 24);
+      if (items.length === 0 || global._edTtsBgActive.has(v)) return;
+      global._edTtsBgActive.add(v);
+
+      (async () => {
+        try {
+          for (let i = 0; i < items.length; i++) {
+            const phrase = items[i];
+            const cKey = 'edge|' + v + '|' + phrase;
+            if (global._edTtsReadCache(cKey)) continue;
+            try {
+              const buf = await global._edSynthesizeEdgeToBuffer(v, phrase, 9000);
+              if (buf && buf.length > 0) {
+                global._edTtsWriteCache(cKey, buf);
+              }
+            } catch (_) {
+              break;
+            }
+            await new Promise(r => setTimeout(r, 240));
+          }
+        } finally {
+          global._edTtsBgActive.delete(v);
+        }
+      })();
+    };
+  }
+
+  if (cleanUrl === '/api/tts/prewarm' && req.method === 'POST') {
+    readJsonBody(req, async (err, payload) => {
+      if (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      const voice = String(payload?.voice || 'en-GB-RyanNeural').replace(/[^a-zA-Z0-9-]/g, '') || 'en-GB-RyanNeural';
+      const prioRaw = Array.isArray(payload?.priorityPhrases)
+        ? payload.priorityPhrases
+        : (Array.isArray(payload?.phrases) ? payload.phrases.slice(0, 2) : []);
+      const bgRaw = Array.isArray(payload?.backgroundPhrases)
+        ? payload.backgroundPhrases
+        : (Array.isArray(payload?.phrases) ? payload.phrases.slice(2) : []);
+
+      const priorityList = prioRaw.map(p => String(p || '').trim().slice(0, 950)).filter(Boolean).slice(0, 2);
+      const startedAt = Date.now();
+      const warmed = await global._edPrewarmEdgeVoice(voice);
+      let cachedCount = 0;
+      let generatedCount = 0;
+      const DEADLINE_MS = 2900;
+
+      for (let i = 0; i < priorityList.length; i++) {
+        const phrase = priorityList[i];
+        const cKey = 'edge|' + voice + '|' + phrase;
+        if (global._edTtsReadCache(cKey)) {
+          cachedCount++;
+          continue;
+        }
+        if ((Date.now() - startedAt) >= DEADLINE_MS) break;
+        try {
+          const remMs = Math.max(1400, DEADLINE_MS - (Date.now() - startedAt) + 900);
+          const buf = await global._edSynthesizeEdgeToBuffer(voice, phrase, remMs);
+          if (buf && buf.length > 0) {
+            global._edTtsWriteCache(cKey, buf);
+            generatedCount++;
+          }
+        } catch (_) {
+          break;
+        }
+      }
+
+      // Fill remaining static core alerts silently in the background (zero boot delay, saved to disk)
+      if (bgRaw.length > 0) {
+        setTimeout(() => { global._edQueueTtsBackgroundFill(voice, bgRaw); }, 350);
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, voice, warmed, cachedCount, generatedCount, queuedBackground: bgRaw.length, elapsedMs: Date.now() - startedAt }));
+    });
     return;
   }
-  const fetchTts = (targetUrl, hops) => {
-    const r = _https.get(targetUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-        'Referer': 'https://translate.google.com/'
-      }
-    }, (up) => {
-      if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location && hops < 2) {
-        up.resume();
-        return fetchTts(up.headers.location, hops + 1);
-      }
-      if (up.statusCode !== 200) {
-        up.resume();
-        if (!res.headersSent) { res.writeHead(502); res.end('TTS upstream ' + up.statusCode); }
-        return;
-      }
-      const chunks = [];
-      up.on('data', (c) => chunks.push(c));
-      up.on('end', () => {
-        const buf = Buffer.concat(chunks);
-        if (global._edTtsCache.size >= 80) {
-          global._edTtsCache.delete(global._edTtsCache.keys().next().value);
+
+  if (cleanUrl === '/api/tts' && req.method === 'GET') {
+    const _https = require('https');
+    const ttsUrl = new URL(req.url, 'http://localhost');
+    const engine = (ttsUrl.searchParams.get('engine') || 'edge').toLowerCase();
+    const maxLen = engine === 'edge' ? 1000 : 200;
+    const q = (ttsUrl.searchParams.get('q') || '').trim().slice(0, maxLen);
+    const tl = (ttsUrl.searchParams.get('tl') || 'en-GB').replace(/[^a-zA-Z0-9-]/g, '') || 'en-GB';
+    const voice = (ttsUrl.searchParams.get('voice') || 'en-GB-RyanNeural').replace(/[^a-zA-Z0-9-]/g, '');
+    if (!q) { res.writeHead(400); return res.end('Missing text'); }
+
+    const cacheKey = engine + '|' + (engine === 'edge' ? voice : tl) + '|' + q;
+    const cachedBuf = global._edTtsReadCache(cacheKey);
+    if (cachedBuf) {
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': cachedBuf.length, 'Cache-Control': 'public, max-age=3600' });
+      return res.end(cachedBuf);
+    }
+
+    if (engine === 'edge' && voice) {
+      (async () => {
+        let tts = null;
+        try {
+          tts = await global._edTakeOrCreateEdgeTts(voice);
+          const safeQ = q.replace(/&/g, ' and ').replace(/[<>]/g, ' ');
+          const out = tts.toStream(safeQ);
+          const stream = (out && out.audioStream) ? out.audioStream : out;
+          const chunks = [];
+          let headersWritten = false;
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Edge TTS timeout')), 12000);
+            stream.on('data', (c) => {
+              chunks.push(c);
+              if (!headersWritten && !res.headersSent) {
+                headersWritten = true;
+                res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-cache' });
+              }
+              if (headersWritten && !res.writableEnded) res.write(c);
+            });
+            stream.on('end', () => { clearTimeout(timer); resolve(); });
+            stream.on('error', (err) => { clearTimeout(timer); reject(err); });
+          });
+          const buf = Buffer.concat(chunks);
+          if (buf.length) global._edTtsWriteCache(cacheKey, buf);
+          if (headersWritten && !res.writableEnded) res.end();
+          else if (!res.headersSent) { res.writeHead(502); res.end('Empty Edge TTS audio'); }
+        } catch (err) {
+          if (!res.headersSent) { res.writeHead(502); res.end('Edge TTS failed'); }
+          else if (!res.writableEnded) res.end();
+        } finally {
+          try { if (tts && typeof tts.close === 'function') tts.close(); } catch (_) {}
         }
-        global._edTtsCache.set(cacheKey, buf);
-        if (!res.headersSent) {
-          res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=3600' });
-          res.end(buf);
+      })();
+      return;
+    }
+
+    const fetchTts = (targetUrl, hops) => {
+      const r = _https.get(targetUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+          'Referer': 'https://translate.google.com/'
         }
+      }, (up) => {
+        if (up.statusCode >= 300 && up.statusCode < 400 && up.headers.location && hops < 2) {
+          up.resume();
+          return fetchTts(up.headers.location, hops + 1);
+        }
+        if (up.statusCode !== 200) {
+          up.resume();
+          if (!res.headersSent) { res.writeHead(502); res.end('TTS upstream ' + up.statusCode); }
+          return;
+        }
+        const chunks = [];
+        up.on('data', (c) => chunks.push(c));
+        up.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          global._edTtsWriteCache(cacheKey, buf);
+          if (!res.headersSent) {
+            res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=3600' });
+            res.end(buf);
+          }
+        });
       });
-    });
-    r.setTimeout(6000, () => {
-      r.destroy();
-      if (!res.headersSent) { res.writeHead(504); res.end('TTS timeout'); }
-    });
-    r.on('error', () => {
-      if (!res.headersSent) { res.writeHead(502); res.end('TTS error'); }
-    });
-  };
-  const gUrl = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + encodeURIComponent(tl) + '&q=' + encodeURIComponent(q);
-  return fetchTts(gUrl, 0);
-}
+      r.setTimeout(6000, () => {
+        r.destroy();
+        if (!res.headersSent) { res.writeHead(504); res.end('TTS timeout'); }
+      });
+      r.on('error', () => {
+        if (!res.headersSent) { res.writeHead(502); res.end('TTS error'); }
+      });
+    };
+    const gUrl = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + encodeURIComponent(tl) + '&q=' + encodeURIComponent(q);
+    return fetchTts(gUrl, 0);
+  }
 
 if (cleanUrl === '/api/app/info' && req.method === 'GET') {
     const jDir = getJournalDir();

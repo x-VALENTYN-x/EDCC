@@ -276,13 +276,27 @@ function expIsBodyUnregistered(b, sysPopulated = null) {
     return !b.wasDiscovered && !b.wasMapped && (!b.wasFootfalled || !!b.footfalledByCmdr);
 }
 
+function expIsDisembarkBlocked(b) {
+    if (!b || b.bodyType === 'Star' || !b.landable) return false;
+    if (b.disembarkBlocked !== undefined) return !!b.disembarkBlocked;
+    return Number(b.gravityG || 0) >= 2.7;
+}
+window.expIsDisembarkBlocked = expIsDisembarkBlocked;
+
+function expIsNightSideRequired(b) {
+    if (!b || b.bodyType === 'Star' || !b.landable) return false;
+    if (expIsDisembarkBlocked(b)) return false;
+    if (b.nightSideRequired !== undefined) return !!b.nightSideRequired;
+    return Number(b.tempK || 0) > 800;
+}
+window.expIsNightSideRequired = expIsNightSideRequired;
+
 function expCanBodyHaveFirstFootfall(b, sysPopulated = null) {
     if (!b || b.bodyType === 'Star') return false;
     if (expIsBodyPopulated(b, sysPopulated)) return false;
     if (b.canFirstFootfall !== undefined) return !!b.canFirstFootfall;
     if (!b.landable) return false;
-    if (Number(b.gravityG || 0) >= 2.7) return false;
-    if (Number(b.tempK || 0) > 800) return false;
+    if (expIsDisembarkBlocked(b)) return false;
     return true;
 }
 
@@ -408,13 +422,24 @@ function buildBodySignalItemsHtml(b, bp, allBioDone, adv, displayMode, scanSuppr
         }
     }
 
+    const noFootBlock = expIsDisembarkBlocked(b);
+    const nightSideOnly = expIsNightSideRequired(b);
+    if (noFootBlock) {
+        items.push(`<span class="exp-sig-pill" style="color:var(--ed-red); border-color:rgba(255,51,51,0.55); background:rgba(255,51,51,0.12);" title="${expEsc(`Cannot disembark on foot (${Number(b.gravityG || 0).toFixed(2)}G >= 2.70G) — SRV Composition Scanner (Codex) only, no Genetic Sampling or First Footfall`)}">NO FOOT</span>`);
+    } else if (nightSideOnly) {
+        items.push(`<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10);" title="${expEsc(`Extreme heat (${b.tempK}K > 800K) — Land on the night/shadow side (< 800K local) to disembark on foot`)}">NIGHT SIDE</span>`);
+    }
+
     if (bp.total > 0) {
         const pctStr = (!b.topBioHint?.confirmed && b.topBioHint?.chancePct) ? ` ${b.topBioHint.chancePct}%` : '';
         const hint = b.topBioHint && b.topBioHint.species && !allBioDone
             ? ` (${b.topBioHint.confirmed ? 'DSS: ' : 'Probable: '}${b.topBioHint.species}${pctStr})`
             : '';
-        const bioTip = `Biological signals: ${bp.done}/${bp.total} complete${hint}`;
-        if (allBioDone) {
+        const blockNote = noFootBlock ? ' — CANNOT DISEMBARK (>= 2.70G): SRV Codex scan only, no Genetic Sampling' : (nightSideOnly ? ' — > 800K: Land on night/shadow side to disembark' : '');
+        const bioTip = `Biological signals: ${bp.done}/${bp.total} complete${hint}${blockNote}`;
+        if (noFootBlock) {
+            pushItem('bio', `${bp.total}`, `BIO:${bp.total}`, '#8f7078', bioTip);
+        } else if (allBioDone) {
             pushItem('check', `${bp.done}/${bp.total}`, `BIO ${bp.done}/${bp.total}`, 'var(--ed-green)', bioTip);
         } else if (bp.done > 0 || bp.active > 0) {
             const progLabel = `${bp.done}/${bp.total}${bp.active ? `(+${bp.active})` : ''}`;
@@ -1110,6 +1135,7 @@ function updateExplorerLiveUI(explorer) {
         if (isLiveSys || locBodyName || (locBodyId !== null && locBodyId !== undefined)) {
             let mode = 'SHIP';
             if ((fl2 & 1) !== 0) mode = 'ON FOOT';
+            else if ((fl2 & 4194304) !== 0) mode = 'SLV';
             else if ((fl1 & 67108864) !== 0) mode = 'SRV';
             playerLocation = {
                 bodyId: locBodyId,
@@ -1335,8 +1361,11 @@ function renderLiveBodiesTable(bodies) {
                 ? `<span style="color:var(--ed-red); font-weight:bold;">${b.gravityG.toFixed(2)}G</span>`
                 : (b.gravityG > 0 ? `<span style="color:${b.landable ? 'var(--ed-green)' : '#d2dce8'};">${b.gravityG.toFixed(2)}G</span>` : '<span style="color:#66788e;">—</span>'));
 
+        const noFootBlock = expIsDisembarkBlocked(b);
+        const nightSideOnly = expIsNightSideRequired(b);
         const cartoVal = Number(b.estValue || 0);
-        const bioVal = Number(b.estBioValue || 0);
+        const bioVal = noFootBlock ? 0 : Number(b.estBioValue || 0);
+        const unreachBioVal = noFootBlock ? Number(b.estBioUnreachable || 0) : 0;
         const totalVal = Number(b.totalWorth || (cartoVal + bioVal));
 
         const cartoSub = cb && cb.hasFirstDisc
@@ -1366,12 +1395,12 @@ function renderLiveBodiesTable(bodies) {
                         : `<span style="color:${mapped ? 'var(--ed-green)' : '#9bb0c9'}; font-weight:${mapped ? 'bold' : 'normal'};">${stageText}</span><span style="margin-left:4px;">${expGetBodyRegTag(b, sysPopulated)}</span>`
                     }
                 </td>
-                <td class="num" style="color:#b7c4d4;">${b.tempK ? `${b.tempK.toLocaleString()}K` : '—'}</td>
+                <td class="num" style="color:${nightSideOnly ? 'var(--ed-warning)' : '#b7c4d4'}; font-weight:${nightSideOnly ? 'bold' : 'normal'};">${b.tempK ? `${b.tempK.toLocaleString()}K` : '—'}</td>
                 <td class="num">${gravHtml}</td>
                 <td class="num" style="color:#b7c4d4;">${Number(b.distanceLS || 0).toLocaleString()}</td>
                 <td class="wrap-cell">${signalsHtml}</td>
                 <td class="num" title="${expEsc(b.isEdsmFallback ? 'EDSM chart data — scan in-game for local cartography credit' : cartoTitle)}" style="color:${b.isEdsmFallback ? '#66788e' : (highVal ? 'var(--ed-orange)' : '#d2dce8')};">${b.isEdsmFallback ? '—' : `${expFmtCR(cartoVal)}${cartoSub}`}</td>
-                <td class="num" title="${expEsc(bioTitle)}" style="color:${bioVal > 0 ? (allBioDone ? '#8fa3bc' : 'var(--ed-green)') : '#66788e'};">${bioVal > 0 ? `${b.estBioExact ? '' : '~'}${expFmtCR(bioVal)}${bioSub}` : '—'}</td>
+                <td class="num" title="${expEsc(noFootBlock && bp.total > 0 ? `Cannot disembark on foot (${Number(b.gravityG || 0).toFixed(2)}G >= 2.70G) — SRV Codex scan only, Genetic Sampling unavailable` : bioTitle)}" style="color:${noFootBlock && bp.total > 0 ? '#7789a0' : (bioVal > 0 ? (allBioDone ? '#8fa3bc' : 'var(--ed-green)') : '#66788e')};">${noFootBlock && bp.total > 0 ? `<span style="text-decoration:line-through; color:#8f7078;">${unreachBioVal > 0 ? expFmtCR(unreachBioVal) : 'NO FOOT'}</span>` : (bioVal > 0 ? `${b.estBioExact ? '' : '~'}${expFmtCR(bioVal)}${bioSub}` : '—')}</td>
                 <td class="num" style="color:${b.isEdsmFallback ? '#66788e' : (totalVal >= 500000 ? 'var(--ed-highlight)' : '#fff')}; font-weight:${b.isEdsmFallback ? 'normal' : 'bold'};">${b.isEdsmFallback ? '—' : expFmtCR(totalVal)}</td>
             </tr>
         `;
@@ -1455,20 +1484,32 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
             : (expCanBodyHaveFirstFootfall(b, sysPopulated) && (!b.wasDiscovered || !b.wasFootfalled || !!b.footfalledByCmdr));
         const bodyLabel = expFormatBodyLabel(b, sysName);
 
+        const noFootBlock = expIsDisembarkBlocked(b);
+        const nightSideOnly = expIsNightSideRequired(b);
         const accKey = expBioAccordionKey(sysName, b.bodyId);
         const isExpanded = window.explorerExpandedBioBodies[accKey] !== undefined
             ? !!window.explorerExpandedBioBodies[accKey]
-            : (isSelected || !allDone);
+            : (isSelected || (!allDone && !noFootBlock));
 
         const stageBadge = bp.confirmedByDss
             ? `<span class="exp-sig-pill" style="color:var(--ed-green);">DSS CONFIRMED</span>`
             : `<span class="exp-sig-pill" style="color:var(--ed-highlight);">PROBABLE (FSS)</span>`;
 
-        const multBadge = has5x
-            ? (b.footfalledByCmdr
-                ? `<span class="exp-sig-pill" style="color:var(--ed-green);" title="First Footfall claimed by you — 5x First Logged bonus">${expSigIcon('flag')}<span>5× FIRST</span></span>`
-                : `<span class="exp-sig-pill" style="color:var(--ed-orange);" title="First Footfall open — 5x First Logged bonus">${expSigIcon('boot')}<span>5× FIRST</span></span>`)
-            : `<span class="exp-sig-pill" style="color:#9bb0c9;" title="Base 1x payout (populated, already footfalled, or ineligible)">1× BASE</span>`;
+        const multBadge = noFootBlock
+            ? `<span class="exp-sig-pill" style="color:var(--ed-red); border-color:rgba(255,51,51,0.55); background:rgba(255,51,51,0.12);" title="Cannot disembark on foot (>= 2.70G) — SRV Codex scan only, no Genetic Sampling">NO FOOT (${Number(b.gravityG || 0).toFixed(2)}G)</span>`
+            : (nightSideOnly
+                ? `<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10);" title="Extreme surface temp (> 800K) — Land on night/shadow side to disembark">NIGHT SIDE (${b.tempK}K)</span>`
+                : (has5x
+                    ? (b.footfalledByCmdr
+                        ? `<span class="exp-sig-pill" style="color:var(--ed-green);" title="First Footfall claimed by you — 5x First Logged bonus">${expSigIcon('flag')}<span>5× FIRST</span></span>`
+                        : `<span class="exp-sig-pill" style="color:var(--ed-orange);" title="First Footfall open — 5x First Logged bonus">${expSigIcon('boot')}<span>5× FIRST</span></span>`)
+                    : `<span class="exp-sig-pill" style="color:#9bb0c9;" title="Base 1x payout (populated, already footfalled, or ineligible)">1× BASE</span>`));
+
+        const surfaceNoticeHtml = noFootBlock
+            ? `<div style="padding:5px 8px; background:rgba(255,51,51,0.10); border:1px solid rgba(255,51,51,0.45); border-left:3px solid var(--ed-red); font-family:monospace; font-size:11px; color:#ffb3b3;">CANNOT DISEMBARK ON FOOT (${Number(b.gravityG || 0).toFixed(2)} G &ge; 2.70 G) — Genetic Sampling &amp; First Footfall unavailable. SRV Composition Scanner (Codex) only.</div>`
+            : (nightSideOnly
+                ? `<div style="padding:5px 8px; background:rgba(255,196,40,0.09); border:1px solid rgba(255,196,40,0.45); border-left:3px solid var(--ed-warning); font-family:monospace; font-size:11px; color:#ffe08a;">EXTREME SURFACE HEAT (${b.tempK} K &gt; 800 K) — Disembarking on foot requires local temp &lt; 800 K. Land on the night / shadow side.</div>`
+                : '');
 
         const progBadge = allDone
             ? `<span class="exp-sig-pill" style="color:var(--ed-green);">✓ ${bp.done}/${bp.total || bp.checklist.length} DONE</span>`
@@ -1519,14 +1560,14 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
                     </div>
                     <div style="text-align:right; flex-shrink:0;">
                         <div>${renderThreePips(item.samples, itemDone)}</div>
-                        <div style="font-size:11.5px; font-weight:bold; color:${itemDone ? 'var(--ed-green)' : 'var(--ed-orange)'}; margin-top:4px;">${expFmtCR(item.effectiveValue)} CR</div>
+                        <div style="font-size:11.5px; font-weight:bold; color:${noFootBlock ? '#7789a0' : (itemDone ? 'var(--ed-green)' : 'var(--ed-orange)')}; ${noFootBlock ? 'text-decoration:line-through;' : ''} margin-top:4px;">${expFmtCR(noFootBlock ? item.baseValue : item.effectiveValue)} CR</div>
                     </div>
                 </div>
             `;
         }).join('');
 
         return `
-            <div id="bioCard_${expEsc(bodyIdStr)}" style="background:rgba(0,0,0,0.42); border:1px solid ${isSelected ? 'var(--ed-highlight)' : (allDone ? '#264234' : 'var(--ed-border)')};">
+            <div id="bioCard_${expEsc(bodyIdStr)}" style="background:rgba(0,0,0,0.42); border:1px solid ${isSelected ? 'var(--ed-highlight)' : (noFootBlock ? 'rgba(255,51,51,0.45)' : (allDone ? '#264234' : 'var(--ed-border)'))};">
                 <div onclick="toggleBioBodyAccordion('${expEsc(bodyIdStr)}')" style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:8px 10px; cursor:pointer; background:rgba(255,255,255,0.025);">
                     <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-width:0;">
                         <span style="color:var(--ed-highlight); font-size:11px;">${isExpanded ? '▼' : '▶'}</span>
@@ -1540,6 +1581,7 @@ function renderSystemExobioChecklist(bodies, scrollToBody = false, focusBodyId =
                 </div>
                 ${isExpanded ? `
                     <div style="padding:7px 9px 9px 9px; border-top:1px dashed rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:6px;">
+                        ${surfaceNoticeHtml}
                         ${itemsHtml || `<div style="color:#8fa3bc; font-size:12px; font-style:italic;">No species list available yet.</div>`}
                     </div>
                 ` : ''}
@@ -1808,7 +1850,9 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
     // BUG-045: Skip redundant 1s re-renders when body telemetry is unchanged (preserves scroll & 3D sphere drag-to-relight!)
     const sigMode = typeof window.getSignalDisplayMode === 'function' ? window.getSignalDisplayMode() : 'svg';
     const orgCount = Array.isArray(systemOrganics) ? systemOrganics.length : 0;
-    const renderSig = `BODY|${resolvedSys}|${expBodyKey(b)}|${b.isEdsmFallback ? 'E' : 'L'}|${populated ? 1 : 0}|${scanSuppressed ? 1 : 0}|${sigMode}|${orgCount}|${b.mappedByCmdr ? 1 : 0}|${b.footfalledByCmdr ? 1 : 0}|${b.estValue || 0}|${b.estBioValue || 0}|${b.bioSignals || 0}|${b.bioProgress?.done || 0}|${b.bioProgress?.active || 0}|${b.scanAdvice?.needsMap ? 1 : 0}|${b.scanAdvice?.needsBio ? 1 : 0}|${b.geoSignals || 0}|${b.miningSignals || 0}|${(b.genuses || []).length}|${(b.ringHotspots || []).length}|${(b.materials || []).length}|${(b.notable || []).length}`;
+    const noFootBlock = expIsDisembarkBlocked(b);
+    const nightSideOnly = expIsNightSideRequired(b);
+    const renderSig = `BODY|${resolvedSys}|${expBodyKey(b)}|${b.isEdsmFallback ? 'E' : 'L'}|${populated ? 1 : 0}|${scanSuppressed ? 1 : 0}|${noFootBlock ? 1 : 0}|${nightSideOnly ? 1 : 0}|${sigMode}|${orgCount}|${b.mappedByCmdr ? 1 : 0}|${b.footfalledByCmdr ? 1 : 0}|${b.estValue || 0}|${b.estBioValue || 0}|${b.estBioUnreachable || 0}|${b.bioSignals || 0}|${b.bioProgress?.done || 0}|${b.bioProgress?.active || 0}|${b.scanAdvice?.needsMap ? 1 : 0}|${b.scanAdvice?.needsBio ? 1 : 0}|${b.geoSignals || 0}|${b.miningSignals || 0}|${(b.genuses || []).length}|${(b.ringHotspots || []).length}|${(b.materials || []).length}|${(b.notable || []).length}`;
     if (!forceRender && window._expBodyInfoRenderSig[contentId] === renderSig && document.getElementById(`${contentId}_body3dPreview`)) {
         return;
     }
@@ -1893,20 +1937,25 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
         } else if (!b.landable) {
             ffLabel = 'Unavailable (Non-Landable)';
             ffColor = '#7789a0';
-        } else if (Number(b.gravityG || 0) >= 2.7) {
-            ffLabel = 'Unavailable (≥ 2.7G)';
-            ffColor = 'var(--ed-red)';
-        } else if (Number(b.tempK || 0) > 800) {
-            ffLabel = 'Unavailable (> 800K)';
+        } else if (noFootBlock) {
+            ffLabel = 'Unavailable (≥ 2.70G — No Foot)';
             ffColor = 'var(--ed-red)';
         } else if (b.footfalledByCmdr) {
             ffLabel = `${expSigIcon('flag')} Claimed by You`;
             ffColor = 'var(--ed-green)';
+        } else if (ffEligible && nightSideOnly) {
+            ffLabel = `${expSigIcon('boot')} Night Side Only (> 800K)`;
+            ffColor = 'var(--ed-warning)';
         } else if (ffEligible) {
             ffLabel = `${expSigIcon('boot')} Open (Eligible)`;
             ffColor = unreg ? 'var(--ed-orange)' : 'var(--ed-green)';
         }
         statsRows.push(row('First Footfall', ffLabel, ffColor));
+        if (noFootBlock) {
+            statsRows.push(row('On-Foot / Exobio', 'BLOCKED (≥ 2.70G — SRV Codex Only)', 'var(--ed-red)'));
+        } else if (nightSideOnly) {
+            statsRows.push(row('On-Foot / Exobio', 'Night Side Only (< 800K Local)', 'var(--ed-warning)'));
+        }
     }
 
     const mapLabel = b.isEdsmFallback
@@ -1951,7 +2000,12 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
             ? (b.footfalledByCmdr ? '5× Your First Footfall' : '5× First Logged')
             : (canFF ? '1× Already Footfalled' : '1× Base (No FF Eligible)');
 
-        const bioLines = Number(b.estBioValue || 0) > 0 ? `
+        const bioLines = noFootBlock && Number(b.bioSignals || 0) > 0 ? `
+            <div style="display:flex; justify-content:space-between; margin-top:4px; padding-top:4px; border-top:1px dashed rgba(255,255,255,0.07);">
+                <span style="color:var(--ed-red); font-weight:bold;">Exobiology (Blocked ≥ 2.70G):</span>
+                <span style="color:#ffb3b3;">SRV Codex Only (No Genetic Sampling)</span>
+            </div>
+        ` : (Number(b.estBioValue || 0) > 0 ? `
             <div style="display:flex; justify-content:space-between; margin-top:4px; padding-top:4px; border-top:1px dashed rgba(255,255,255,0.07);">
                 <span style="color:#9bb0c9;">Exobiology Base (${b.estBioExact ? 'DSS' : 'Est.'}):</span>
                 <span style="color:#d2dce8;">${expFmtCRFull(b.estBioBase || 0)}</span>
@@ -1960,7 +2014,7 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
                 <span style="color:#9bb0c9;">Exobiology Payout (${bioBonusNote}):</span>
                 <span style="color:var(--ed-green); font-weight:bold;">${expFmtCRFull(b.estBioValue || 0)}</span>
             </div>
-        ` : '';
+        ` : '');
 
         extraHtml += `
             <div style="margin-top:8px; padding:7px 9px; background:rgba(0,0,0,0.45); border:1px solid var(--ed-border); font-family:monospace; font-size:11.5px; line-height:1.45;">
@@ -2149,6 +2203,8 @@ function renderBodyInfoInto(contentId, badgeId, bodies, selectedKey, systemOrgan
 
         }
         if (b.landable) previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-green);">LANDABLE</span>');
+        if (noFootBlock) previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-red); border-color:var(--ed-red);">NO FOOT (≥2.7G)</span>');
+        else if (nightSideOnly) previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:var(--ed-warning);">NIGHT SIDE (>800K)</span>');
         if (b.tidalLock) {
             previewPills.push('<span class="exp-sig-pill" style="color:var(--ed-warning);">TIDALLY LOCKED</span>');
         } else if (b.rotationPeriodDays !== null && b.rotationPeriodDays !== undefined) {

@@ -148,13 +148,13 @@ const DASHBOARD_WIDGET_GROUPS = [
 const DASHBOARD_WIDGETS = [
     // Flight & Ship Systems
     { id: 'panelStatus', title: 'Ship & Telemetry', group: 'flight', archetype: 'compact', defaultOn: true, desc: 'Unified active vessel, main/SRV fuel with scoop ETA, SYS/ENG/WEP pips & flight switches.' },
-    { id: 'panelVariometer', title: 'Variometer / Surface', group: 'flight', archetype: 'compact', defaultOn: false, desc: 'Gravity-aware vertical speed variometer, ground speed, alt/hdg & Target Lat/Lon bearing guide.' },
+    { id: 'panelVariometer', title: 'Surface Ops & Vario', group: 'flight', archetype: 'compact', defaultOn: false, desc: 'Vertical cockpit VSI variometer on approach, auto-switching to Bio-Radar compass, SRV/Suit telemetry & Lat/Lon bearing guide on surface.' },
 
     // Navigation & Exploration
     { id: 'panelNav', title: 'Navigation', group: 'navigation', archetype: 'tall', defaultOn: true, desc: 'System intel, Powerplay 2.0, active route & vertical Fuel Strip with smart scoop advice.' },
     { id: 'panelOrrery', title: 'System Map', group: 'navigation', archetype: 'wide', defaultOn: false, desc: 'Interactive 2D System Map & 1:1 3D Keplerian Orrery (2-way linked with Cartography).' },
     { id: 'panelMiniExplorer', title: 'Cartography', group: 'navigation', archetype: 'wide', defaultOn: false, desc: 'Compact clickable full-system body table with 4-way HUD icons, filters & System Map link.' },
-    { id: 'panelExobio', title: 'Exobiology', group: 'navigation', archetype: 'wide', defaultOn: false, desc: 'Rotating Bio-Radar compass, SRV/Suit surface strip & smart auto-expanding 3-pip accordions.' },
+    { id: 'panelExobio', title: 'Exobiology', group: 'navigation', archetype: 'wide', defaultOn: false, desc: 'Clean system Exobiology checklist with smart auto-expanding 3-pip accordions & live sample distance (Bio-Radar is hosted in Surface Ops).' },
 
     // Combat, Signals & Law
     { id: 'panelTarget', title: 'Target & SLF', group: 'combat', archetype: 'tall', defaultOn: true, desc: 'Locked target shields, hull, subsystem & SLF Fighter status.' },
@@ -1604,13 +1604,25 @@ function dashIsAtmoLandable(b) {
     return !!b.landable && !!b.atmosphere && !/^(none|no atmosphere)$/i.test(String(b.atmosphere).trim());
 }
 
+function dashIsDisembarkBlocked(b) {
+    if (!b || b.bodyType === 'Star' || !b.landable) return false;
+    if (b.disembarkBlocked !== undefined) return !!b.disembarkBlocked;
+    return Number(b.gravityG || 0) >= 2.7;
+}
+
+function dashIsNightSideRequired(b) {
+    if (!b || b.bodyType === 'Star' || !b.landable) return false;
+    if (dashIsDisembarkBlocked(b)) return false;
+    if (b.nightSideRequired !== undefined) return !!b.nightSideRequired;
+    return Number(b.tempK || 0) > 800;
+}
+
 function dashCanBodyHaveFirstFootfall(b, isPopulated = false) {
     if (!b || b.bodyType === 'Star') return false;
     if (isPopulated || b.isPopulated) return false;
     if (b.canFirstFootfall !== undefined) return !!b.canFirstFootfall;
     if (!b.landable) return false;
-    if (Number(b.gravityG || 0) >= 2.7) return false;
-    if (Number(b.tempK || 0) > 800) return false;
+    if (dashIsDisembarkBlocked(b)) return false;
     return true;
 }
 
@@ -1942,9 +1954,114 @@ function dashHaversineM(lat1, lon1, lat2, lon2, radiusMeters) {
     return 2 * radiusMeters * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function dashRenderBioThreePips(samples, isDone) {
+    const cnt = isDone ? 3 : Math.max(0, Math.min(3, Number(samples || 0)));
+    return [1, 2, 3].map(n => {
+        const filled = n <= cnt;
+        const bg = isDone ? 'var(--ed-green)' : (filled ? 'var(--ed-highlight)' : 'rgba(0,0,0,0.55)');
+        const border = isDone ? 'var(--ed-green)' : (filled ? 'var(--ed-highlight)' : 'var(--ed-border)');
+        return `<span style="display:inline-block; width:13px; height:6px; margin-left:2px; background:${bg}; border:1px solid ${border};"></span>`;
+    }).join('');
+}
+
+function dashBuildBioRadarSvg(item, liveHdg, size = 140) {
+    const cx = size * 0.5, cy = size * 0.5;
+    const outerR = Math.round(size * 0.43);
+    const divR = Math.round(size * 0.29);
+    const minReq = Math.max(1, Number(item.minDistanceM || 500));
+    const hasHdg = liveHdg !== null && liveHdg !== undefined && !Number.isNaN(Number(liveHdg));
+    const hdg = hasHdg ? (((Number(liveHdg) % 360) + 360) % 360) : 0;
+    const pts = Array.isArray(item.points) ? item.points : [];
+
+    const cardHtml = [
+        { lbl: 'N', deg: 0, col: '#ff7100' },
+        { lbl: 'E', deg: 90, col: '#8fa3bc' },
+        { lbl: 'S', deg: 180, col: '#8fa3bc' },
+        { lbl: 'W', deg: 270, col: '#8fa3bc' }
+    ].map(c => {
+        const relRad = ((c.deg - hdg) - 90) * (Math.PI / 180);
+        return `<text x="${(cx + Math.cos(relRad) * (outerR - 7)).toFixed(1)}" y="${(cy + Math.sin(relRad) * (outerR - 7)).toFixed(1)}" fill="${c.col}" font-family="monospace" font-size="9" font-weight="bold" text-anchor="middle" dominant-baseline="central">${c.lbl}</text>`;
+    }).join('');
+
+    const markersHtml = pts.map(pt => {
+        const relRad = ((Number(pt.bearingDeg || 0) - hdg) - 90) * (Math.PI / 180);
+        const rPx = Math.min(outerR - 11, Math.min(1.42, Number(pt.distM || 0) / minReq) * divR);
+        const px = cx + Math.cos(relRad) * rPx, py = cy + Math.sin(relRad) * rPx;
+        const mCol = Number(pt.distM || 0) >= minReq ? '#00ff66' : '#ff5a36';
+        return `
+            <line x1="${cx}" y1="${cy}" x2="${px.toFixed(1)}" y2="${py.toFixed(1)}" stroke="${mCol}" stroke-opacity="0.52" stroke-width="1.15" stroke-dasharray="2.5,2"/>
+            <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5.5" fill="rgba(5,10,18,0.92)" stroke="${mCol}" stroke-width="1.5"/>
+            <text x="${px.toFixed(1)}" y="${py.toFixed(1)}" fill="${mCol}" font-family="monospace" font-size="7.5" font-weight="bold" text-anchor="middle" dominant-baseline="central">S${pt.idx}</text>
+        `;
+    }).join('');
+
+    const ringCol = item.ready ? '#00ff66' : '#00d1ff';
+    return `
+        <svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" style="flex-shrink:0; background:radial-gradient(circle, rgba(0,209,255,0.09) 0%, rgba(4,8,15,0.94) 76%); border:1px solid rgba(0,209,255,0.32); border-radius:2px;">
+            <circle cx="${cx}" cy="${cy}" r="${outerR}" fill="none" stroke="rgba(140,172,208,0.36)" stroke-width="1"/>
+            <circle cx="${cx}" cy="${cy}" r="${divR}" fill="${item.ready ? 'rgba(0,255,102,0.07)' : 'rgba(255,90,54,0.06)'}" stroke="${ringCol}" stroke-width="1.35" stroke-dasharray="3.5,2.5"/>
+            <line x1="${cx}" y1="${cy - outerR}" x2="${cx}" y2="${cy - outerR + 5}" stroke="#ffffff" stroke-width="1.5"/>
+            ${cardHtml}
+            ${markersHtml}
+            <polygon points="${cx},${cy - 6} ${cx - 4.2},${cy + 4.4} ${cx},${cy + 1.8} ${cx + 4.2},${cy + 4.4}" fill="${ringCol}" stroke="#04101a" stroke-width="0.6"/>
+        </svg>
+    `;
+}
+
+function dashBuildBioRadarCardsHtml(distList, hdgDeg, svgSize = 140) {
+    if (!Array.isArray(distList) || distList.length === 0) return '';
+    return distList.map(d => {
+        const minReq = Math.max(1, Number(d.minDistanceM || 500));
+        const curD = d.currentDistM;
+        const pct = curD !== null ? Math.min(100, Math.round((curD / minReq) * 100)) : 0;
+        const remainM = curD !== null ? Math.max(0, minReq - curD) : minReq;
+        const col = d.ready ? 'var(--ed-green)' : 'var(--ed-highlight)';
+        const rawHdg = hdgDeg !== null ? hdgDeg : (d.headingDeg ?? null);
+        const normHdg = (rawHdg !== null && !Number.isNaN(Number(rawHdg))) ? (((Math.round(Number(rawHdg)) % 360) + 360) % 360) : null;
+        const pts = Array.isArray(d.points) ? d.points : [];
+        const ptLines = pts.length > 0
+            ? pts.map(pt => {
+                const pCol = pt.distM >= minReq ? 'var(--ed-green)' : 'var(--ed-orange)';
+                const brgNorm = ((Math.round(Number(pt.bearingDeg || 0)) % 360) + 360) % 360;
+                return `<div style="display:flex; justify-content:space-between; font-size:10.5px; color:#9bb0c9;">
+                    <span>Sample #${pt.idx}</span>
+                    <span style="color:${pCol}; font-weight:bold;">${pt.distM}m · ${String(brgNorm).padStart(3, '0')}°</span>
+                </div>`;
+            }).join('')
+            : `<div style="font-size:10px; color:#7789a0;">Move on surface to lock GPS coordinates.</div>`;
+
+        return `
+            <div style="display:flex; gap:11px; align-items:center; padding:8px 10px; background:rgba(0,0,0,0.54); border:1px solid ${d.ready ? 'rgba(0,255,102,0.52)' : 'rgba(0,209,255,0.34)'}; border-left:3px solid ${col}; margin-bottom:6px;">
+                ${dashBuildBioRadarSvg(d, normHdg, svgSize)}
+                <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:5px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                        <span style="color:#fff; font-weight:bold; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(d.species)}</span>
+                        <div style="flex-shrink:0;">${dashRenderBioThreePips(d.samples, d.samples >= 3)}</div>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px;">
+                        <span style="color:${col}; font-weight:bold;">${d.ready ? `✓ READY (${curD}m)` : (curD !== null ? `${curD}m / ${minReq}m (${remainM}m left)` : `Min ${minReq}m`)}</span>
+                        <span style="color:#8fa3bc; font-size:10px;">${normHdg !== null ? `HDG ${String(normHdg).padStart(3, '0')}°` : 'N-UP'}</span>
+                    </div>
+                    <div class="ed-bar-track" style="height:6px;"><div class="ed-bar-fill" style="width:${pct}%; background:${col};"></div></div>
+                    <div style="display:flex; flex-direction:column; gap:3px; margin-top:2px; padding-top:4px; border-top:1px dashed rgba(255,255,255,0.08);">${ptLines}</div>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function toggleSurfaceOpsRadarOverride() {
+    window._surfaceOpsShowVsiOverride = !window._surfaceOpsShowVsiOverride;
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        updateVariometerPanel(latestTelemetryPayload, window._edLiveSurfaceMotion || null);
+    }
+}
+window.toggleSurfaceOpsRadarOverride = toggleSurfaceOpsRadarOverride;
+
 function updateVariometerPanel(payload, motion = null) {
     if (!dashWidgetsState.panelVariometer) return;
     const badgeEl = document.getElementById('varioStatusBadge');
+    const toggleBtn = document.getElementById('varioViewToggleBtn');
     const bodyEl = document.getElementById('varioDynamicBody');
     if (!bodyEl) return;
 
@@ -1954,24 +2071,79 @@ function updateVariometerPanel(payload, motion = null) {
     const flags = Number(st.Flags || 0);
     const flags2 = Number(st.Flags2 || 0);
 
-    const inSrv = (flags & 67108864) !== 0;
     const onFoot = (flags2 & 1) !== 0;
+    const inSlv = !onFoot && ((flags2 & 4194304) !== 0);
+    const inSrv = !onFoot && !inSlv && ((flags & 67108864) !== 0);
     const hasLatLon = ((flags & 2097152) !== 0) && st.Latitude !== undefined && st.Longitude !== undefined;
     const landed = (flags & 2) !== 0;
+    const distList = Array.isArray(window.edExobioDistanceState) ? window.edExobioDistanceState : [];
+    const hasBioRadar = distList.length > 0;
 
-    if (badgeEl) {
-        if (inSrv) { badgeEl.className = 'ed-badge ok'; badgeEl.innerText = 'IN SRV'; }
-        else if (onFoot) { badgeEl.className = 'ed-badge info'; badgeEl.innerText = 'ON FOOT'; }
-        else if (landed) { badgeEl.className = 'ed-badge ok'; badgeEl.innerText = 'LANDED'; }
-        else if (hasLatLon) { badgeEl.className = 'ed-badge warn'; badgeEl.innerText = 'SURFACE FLIGHT'; }
-        else { badgeEl.className = 'ed-badge info'; badgeEl.innerText = 'ORBIT / STANDBY'; }
+    if (!hasBioRadar) {
+        window._surfaceOpsShowVsiOverride = false;
     }
 
-    if (!hasLatLon) {
+    const showFullRadar = hasBioRadar && !window._surfaceOpsShowVsiOverride;
+
+    if (toggleBtn) {
+        if (hasBioRadar && hasLatLon) {
+            toggleBtn.style.display = 'inline-block';
+            toggleBtn.innerText = showFullRadar ? (inSrv ? 'SRV' : (onFoot ? 'SUIT' : 'VSI')) : 'RADAR';
+            toggleBtn.title = showFullRadar ? 'Switch to flight VSI / surface telemetry' : 'Switch back to Bio-Radar';
+        } else {
+            toggleBtn.style.display = 'none';
+        }
+    }
+
+    if (badgeEl) {
+        if (onFoot && hasBioRadar) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'ON FOOT · RADAR';
+        } else if (onFoot) {
+            badgeEl.className = 'ed-badge info';
+            badgeEl.innerText = 'ON FOOT';
+        } else if (inSlv && hasBioRadar) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'SLV · BIO-RADAR';
+        } else if (inSlv && landed) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'SLV LANDED';
+        } else if (inSlv) {
+            badgeEl.className = 'ed-badge info';
+            badgeEl.innerText = 'IN SLV';
+        } else if (inSrv && hasBioRadar) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'SRV · BIO-RADAR';
+        } else if (inSrv) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'IN SRV';
+        } else if (landed && hasBioRadar) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'LANDED · RADAR';
+        } else if (landed) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'LANDED';
+        } else if (hasLatLon && hasBioRadar) {
+            badgeEl.className = 'ed-badge warn';
+            badgeEl.innerText = 'FLIGHT · RADAR';
+        } else if (hasLatLon) {
+            badgeEl.className = 'ed-badge warn';
+            badgeEl.innerText = 'SURFACE FLIGHT';
+        } else if (hasBioRadar) {
+            badgeEl.className = 'ed-badge ok';
+            badgeEl.innerText = 'BIO-RADAR';
+        } else {
+            badgeEl.className = 'ed-badge info';
+            badgeEl.innerText = 'ORBIT / STANDBY';
+        }
+    }
+
+    if (!hasLatLon && !hasBioRadar) {
+        delete bodyEl.dataset.varioViewMode;
         dashSetHtmlPreserveScroll(bodyEl, `
             <div style="text-align:center; padding:16px 8px; color:#7789a0; font-family:monospace; font-size:11.5px;">
                 <div style="color:#9bb0c9; font-weight:bold; letter-spacing:1.2px; margin-bottom:4px;">STANDBY — ORBIT / DEEP SPACE</div>
-                <div>Variometer, gravity-safe descent gauge &amp; surface coordinates activate automatically on planetary approach.</div>
+                <div>Vertical VSI variometer, surface telemetry &amp; Exobiology Bio-Radar activate automatically on planetary approach.</div>
             </div>
         `);
         return;
@@ -1987,91 +2159,399 @@ function updateVariometerPanel(payload, motion = null) {
     const gravG = (st.Gravity !== undefined && Number(st.Gravity) > 0)
         ? Number(st.Gravity)
         : (matchedBody && matchedBody.gravityG ? Number(matchedBody.gravityG) : 0);
+    const tempK = (st.Temperature !== undefined && Number(st.Temperature) > 0)
+        ? Math.round(Number(st.Temperature))
+        : (matchedBody && matchedBody.tempK ? Math.round(matchedBody.tempK) : 0);
+    const hdgDeg = (st.Heading !== undefined && !Number.isNaN(Number(st.Heading)))
+        ? (((Math.round(Number(st.Heading)) % 360) + 360) % 360)
+        : null;
+
+    if (!hasLatLon && hasBioRadar) {
+        delete bodyEl.dataset.varioViewMode;
+        dashSetHtmlPreserveScroll(bodyEl, dashBuildBioRadarCardsHtml(distList, hdgDeg, 140));
+        return;
+    }
+
     const curLat = Number(st.Latitude);
     const curLon = Number(st.Longitude);
     const curAlt = Number(st.Altitude || 0);
-    const curHdg = st.Heading !== undefined ? Math.round(Number(st.Heading)) : 0;
+    const curHdg = hdgDeg !== null ? hdgDeg : 0;
     const radius = Number(st.PlanetRadius || 1000000);
     const mot = motion || window._edLiveSurfaceMotion || { gndSpeed: 0, vertSpeed: 0 };
     const gndSpeed = Number(mot.gndSpeed || 0);
     const vertSpeed = Number(mot.vertSpeed || 0);
+    const gravCol = gravG >= 2.7 ? 'var(--ed-red)' : (gravG >= 1.5 ? 'var(--ed-warning)' : 'var(--ed-green)');
+    const noDisembark = (gravG >= 2.7) || (tempK > 800);
 
-    // Gravity-aware safe vertical speed threshold (stricter on High-G worlds!)
-    const gFactor = Math.max(1.0, gravG || 1.0);
-    const warnSink = -(20 / Math.sqrt(gFactor));
-    const dangerSink = -(38 / Math.sqrt(gFactor));
-    const vCol = vertSpeed <= dangerSink ? 'var(--ed-red)' : (vertSpeed <= warnSink ? 'var(--ed-warning)' : 'var(--ed-green)');
-    const vSign = vertSpeed > 0.2 ? '+' : '';
-    const vNorm = Math.max(-1, Math.min(1, vertSpeed / 50)); // -50 .. +50 m/s scale
-    const barLeft = vNorm >= 0 ? 50 : (50 + vNorm * 50);
-    const barWidth = Math.abs(vNorm) * 50;
-    const gravCol = gravG >= 2.5 ? 'var(--ed-red)' : (gravG >= 1.5 ? 'var(--ed-warning)' : 'var(--ed-green)');
+    const srvFuelNum = st.Fuel
+        ? (Number(st.Fuel.FuelMain || 0) > 0 ? Number(st.Fuel.FuelMain) : Number(st.Fuel.FuelReservoir || 0))
+        : null;
+    const cargoVal = st.Cargo !== undefined ? Number(st.Cargo) : null;
+    const o2Pct = st.Oxygen !== undefined ? Math.round(Number(st.Oxygen) * 100) : null;
 
-    // Optional Target Lat/Lon navigation bearing & distance
+    const fmtSpd = (v) => v >= 1000 ? `${(v / 1000).toFixed(1)}km/s` : `${Math.round(v)}m/s`;
+    const fmtAlt = (a) => a >= 100000 ? `${(a / 1000).toFixed(1)}km` : `${Math.round(a).toLocaleString()}m`;
+    const setT = (id, txt) => { const el = document.getElementById(id); if (el && el.textContent !== txt) el.textContent = txt; };
+
+    const modeExtraTxt = onFoot
+        ? (o2Pct !== null ? `O2 ${o2Pct}%` : '')
+        : (inSlv
+            ? `SLV ${srvFuelNum !== null ? srvFuelNum.toFixed(2) : '—'}T`
+            : (inSrv ? `SRV ${srvFuelNum !== null ? srvFuelNum.toFixed(2) : '—'}T${cargoVal !== null ? ` · Cargo ${cargoVal}T` : ''}` : ''));
+
+    const noFootTag = gravG >= 2.7
+        ? ` <span style="padding:0 4px; border:1px solid var(--ed-red); color:var(--ed-red); background:rgba(255,46,46,0.16); font-size:9px; font-weight:bold; margin-left:4px;" title="Cannot disembark on foot (>= 2.70 G) — SRV Codex scan only">NO FOOT</span>`
+        : (tempK > 800
+            ? ` <span style="padding:0 4px; border:1px solid var(--ed-warning); color:var(--ed-warning); background:rgba(255,196,40,0.16); font-size:9px; font-weight:bold; margin-left:4px;" title="Extreme heat (> 800 K) — Try landing on the night/shadow side to disembark">HOT · NIGHT SIDE</span>`
+            : '');
+
+    const headerStripHtml = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,209,255,0.06); border:1px solid ${noDisembark ? 'rgba(255,51,51,0.45)' : 'rgba(0,209,255,0.18)'}; margin-bottom:6px; font-size:10.5px; flex-wrap:wrap;">
+            <span style="color:#fff; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(curBodyName || 'SURFACE')}${noFootTag}</span>
+            <span style="flex-shrink:0;">
+                <b style="color:${gravCol};">${gravG > 0 ? `${gravG.toFixed(2)} G` : '— G'}</b>
+                ${tempK > 0 ? ` · <span style="color:${tempK > 800 ? 'var(--ed-red)' : '#d6e6f5'};">${tempK}K</span>` : ''}
+                ${modeExtraTxt ? ` · <span style="color:var(--ed-orange);">${modeExtraTxt}</span>` : ''}
+            </span>
+        </div>
+    `;
+
     let targetNavHtml = '';
     const tgt = window.varioTargetCoords;
     if (tgt && !Number.isNaN(tgt.lat) && !Number.isNaN(tgt.lon)) {
         const distM = dashHaversineM(curLat, curLon, tgt.lat, tgt.lon, radius);
-        const brg = Math.round(dashBearingDeg(curLat, curLon, tgt.lat, tgt.lon)) % 360;
+        const brg = ((Math.round(dashBearingDeg(curLat, curLon, tgt.lat, tgt.lon)) % 360) + 360) % 360;
         const distStr = distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${Math.round(distM)} m`;
         const relDeg = ((brg - curHdg) + 540) % 360 - 180;
         const aligned = Math.abs(relDeg) <= 8;
         const navCol = distM < 250 ? 'var(--ed-green)' : (aligned ? 'var(--ed-highlight)' : 'var(--ed-orange)');
         targetNavHtml = `
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 8px; background:rgba(0,209,255,0.08); border:1px solid ${navCol}; margin-top:6px; font-size:11px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 8px; background:rgba(0,209,255,0.08); border:1px solid ${navCol}; margin-top:5px; font-size:11px;">
                 <span style="color:#d6e6f5;">TARGET <b style="color:${navCol};">FLY ${String(brg).padStart(3, '0')}°</b></span>
                 <span style="color:${navCol}; font-weight:bold;">${distStr}${aligned ? ' · ON HDG' : ''}</span>
             </div>
         `;
     }
 
-    const html = `
-        <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; margin-bottom:5px; gap:6px;">
-            <span style="color:#fff; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(curBodyName || 'SURFACE')}</span>
-            <span style="color:${gravCol}; font-weight:bold; flex-shrink:0;">${gravG > 0 ? `${gravG.toFixed(2)} G` : '— G'}</span>
-        </div>
+    if (showFullRadar) {
+        delete bodyEl.dataset.varioViewMode;
+        const vSign = vertSpeed > 0.2 ? '+' : '';
+        const compactStatusStrip = onFoot
+            ? `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,0,0,0.42); border:1px solid var(--ed-border); font-size:10px; color:#9bb0c9;">
+                <span>HDG <b style="color:#fff;">${String(curHdg).padStart(3, '0')}°</b></span>
+                <span>O2 <b style="color:${o2Pct !== null && o2Pct < 25 ? 'var(--ed-red)' : 'var(--ed-green)'};">${o2Pct !== null ? `${o2Pct}%` : '---'}</b></span>
+                <span>${curLat.toFixed(3)}°, ${curLon.toFixed(3)}°</span>
+               </div>`
+            : `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; background:rgba(0,0,0,0.42); border:1px solid var(--ed-border); font-size:10px; color:#9bb0c9;">
+                <span>ALT <b style="color:#fff;">${fmtAlt(curAlt)}</b></span>
+                <span>VSI <b style="color:${vertSpeed < -15 ? 'var(--ed-warning)' : 'var(--ed-green)'};">${vSign}${vertSpeed.toFixed(0)}m/s</b></span>
+                <span>GND <b style="color:var(--ed-highlight);">${fmtSpd(gndSpeed)}</b></span>
+                <span>HDG <b style="color:#fff;">${String(curHdg).padStart(3, '0')}°</b></span>
+               </div>`;
 
-        <!-- CENTER-ZERO VERTICAL SPEED VARIOMETER BAR -->
-        <div style="padding:6px 8px; background:rgba(0,0,0,0.48); border:1px solid ${vertSpeed <= dangerSink ? 'var(--ed-red)' : 'var(--ed-border)'}; margin-bottom:6px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; margin-bottom:4px;">
-                <span style="color:#8fa3bc;">VERTICAL SPEED</span>
-                <b style="color:${vCol}; font-size:12.5px;">${vSign}${vertSpeed.toFixed(1)} m/s</b>
-            </div>
-            <div style="position:relative; height:8px; background:#09101a; border:1px solid rgba(140,172,208,0.22);">
-                <div style="position:absolute; left:50%; top:0; bottom:0; width:1px; background:rgba(255,255,255,0.45);"></div>
-                <div style="position:absolute; left:${barLeft.toFixed(1)}%; top:0; bottom:0; width:${barWidth.toFixed(1)}%; background:${vCol}; transition:all 0.2s;"></div>
-            </div>
-            <div style="display:flex; justify-content:space-between; font-size:8.5px; color:#64778f; margin-top:2px;">
-                <span>-50 DESCENT</span><span>0</span><span>+50 CLIMB</span>
-            </div>
-        </div>
+        dashSetHtmlPreserveScroll(
+            bodyEl,
+            headerStripHtml + dashBuildBioRadarCardsHtml(distList, hdgDeg, 140) + compactStatusStrip + targetNavHtml
+        );
+        return;
+    }
 
-        <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:5px; font-size:11px;">
-            <div class="mini-kpi-box" style="padding:4px 6px;">
-                <div class="mini-kpi-label">ALTITUDE</div>
-                <div style="color:#fff; font-weight:bold;">${Math.round(curAlt).toLocaleString()} m</div>
+    if (onFoot) {
+        delete bodyEl.dataset.varioViewMode;
+        const footHtml = `
+            ${headerStripHtml}
+            <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:5px; font-size:11px; margin-bottom:5px;">
+                <div class="mini-kpi-box" style="padding:5px 6px;">
+                    <div class="mini-kpi-label">HEADING</div>
+                    <div style="color:#fff; font-weight:bold;">${String(curHdg).padStart(3, '0')}°</div>
+                </div>
+                <div class="mini-kpi-box" style="padding:5px 6px;">
+                    <div class="mini-kpi-label">ALTITUDE</div>
+                    <div style="color:#fff; font-weight:bold;">${fmtAlt(curAlt)}</div>
+                </div>
+                <div class="mini-kpi-box" style="padding:5px 6px;">
+                    <div class="mini-kpi-label">SUIT O2</div>
+                    <div style="color:${o2Pct !== null && o2Pct < 25 ? 'var(--ed-red)' : 'var(--ed-green)'}; font-weight:bold;">${o2Pct !== null ? `${o2Pct}%` : '---'}</div>
+                </div>
             </div>
-            <div class="mini-kpi-box" style="padding:4px 6px;">
-                <div class="mini-kpi-label">GND SPEED</div>
-                <div style="color:var(--ed-highlight); font-weight:bold;">${Math.round(gndSpeed)} m/s</div>
+            <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#9bb0c9; padding:4px 7px; background:rgba(0,0,0,0.38);">
+                <span>LAT: <b style="color:#eef6ff;">${curLat.toFixed(4)}°</b></span>
+                <span>LON: <b style="color:#eef6ff;">${curLon.toFixed(4)}°</b></span>
             </div>
-            <div class="mini-kpi-box" style="padding:4px 6px;">
-                <div class="mini-kpi-label">HEADING</div>
-                <div style="color:#fff; font-weight:bold;">${String(curHdg).padStart(3, '0')}°</div>
-            </div>
-        </div>
+            ${targetNavHtml}
+        `;
+        dashSetHtmlPreserveScroll(bodyEl, footHtml);
+        return;
+    }
 
-        <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#9bb0c9; margin-top:5px; padding:3px 6px; background:rgba(0,0,0,0.35);">
-            <span>LAT: <b style="color:#eef6ff;">${curLat.toFixed(4)}°</b></span>
-            <span>LON: <b style="color:#eef6ff;">${curLon.toFixed(4)}°</b></span>
-        </div>
-        ${targetNavHtml}
-    `;
-    dashSetHtmlPreserveScroll(bodyEl, html);
+    if (inSrv) {
+        if (bodyEl.dataset.varioViewMode !== 'srv_gnd' || !document.getElementById('varioGndNeedle')) {
+            bodyEl.innerHTML = `
+                <div id="varioSurfHeaderSlot"></div>
+                <div id="varioGndRow" style="display:flex; gap:8px; align-items:stretch;">
+                    <div id="varioGndFrame" style="display:flex; gap:5px; padding:6px 7px; background:rgba(0,0,0,0.52); border:1px solid var(--ed-border); flex-shrink:0; transition:border-color 0.2s;">
+                        <div style="display:flex; flex-direction:column; justify-content:space-between; align-items:flex-end; font-size:8.5px; color:#7789a0; height:118px; line-height:1; user-select:none; min-width:22px;">
+                            <span id="varioGndTickTop" style="color:var(--ed-orange);">45</span>
+                            <span id="varioGndTickHi">30</span>
+                            <span id="varioGndTickLo">15</span>
+                            <span style="color:#fff; font-weight:bold;">0</span>
+                        </div>
+                        <div style="position:relative; width:18px; height:118px; background:#070d16; border:1px solid rgba(140,172,208,0.28); overflow:hidden;">
+                            <div id="varioGndZoneDanger" style="position:absolute; left:0; right:0; top:0; height:22%; background:rgba(255,51,51,0.18); border-bottom:1px dashed rgba(255,51,51,0.70);"></div>
+                            <div id="varioGndZoneWarn" style="position:absolute; left:0; right:0; top:22%; height:20%; background:rgba(255,196,40,0.15); border-bottom:1px dashed rgba(255,196,40,0.60);"></div>
+                            <div id="varioGndFill" style="position:absolute; left:2px; right:2px; bottom:0; height:0%; background:var(--ed-highlight); opacity:0.88; transition:height 0.30s cubic-bezier(0.22,1,0.36,1), background-color 0.2s linear;"></div>
+                            <div id="varioGndNeedle" style="position:absolute; left:0; right:0; bottom:0; height:2px; background:#ffffff; transition:bottom 0.30s cubic-bezier(0.22,1,0.36,1);"></div>
+                        </div>
+                    </div>
+
+                    <div style="flex:1; min-width:0; display:flex; flex-direction:column; justify-content:space-between; gap:5px;">
+                        <div id="varioGndCard" style="padding:5px 8px; background:rgba(0,0,0,0.48); border:1px solid var(--ed-border); border-left:3px solid var(--ed-highlight); transition:border-color 0.2s;">
+                            <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
+                                <span style="font-size:9px; color:#8fa3bc; letter-spacing:0.6px;">SRV SPEED</span>
+                                <span id="varioGndStateTxt" style="font-size:9.5px; color:var(--ed-highlight); font-weight:bold; letter-spacing:0.6px;">STOPPED</span>
+                            </div>
+                            <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px; margin-top:2px;">
+                                <b id="varioGndSpeedBig" style="color:var(--ed-highlight); font-size:15px;">0.0 <span style="font-size:10px; font-weight:normal;">m/s</span></b>
+                                <span id="varioGndSubInfo" style="font-size:9.5px; color:#8fa3bc;">CARGO 0T</span>
+                            </div>
+                        </div>
+
+                        <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:4px; font-size:10.5px;">
+                            <div class="mini-kpi-box" style="padding:4px 5px;">
+                                <div class="mini-kpi-label">HDG</div>
+                                <div id="varioSurfHdgVal" style="color:#fff; font-weight:bold;">000°</div>
+                            </div>
+                            <div class="mini-kpi-box" style="padding:4px 5px;">
+                                <div class="mini-kpi-label">ALT</div>
+                                <div id="varioSurfAltVal" style="color:#fff; font-weight:bold;">0m</div>
+                            </div>
+                            <div class="mini-kpi-box" style="padding:4px 5px;">
+                                <div class="mini-kpi-label">SRV FUEL</div>
+                                <div id="varioSurfThirdVal" style="color:var(--ed-green); font-weight:bold;">---</div>
+                            </div>
+                        </div>
+
+                        <div style="display:flex; justify-content:space-between; font-size:10px; color:#9bb0c9; padding:3px 6px; background:rgba(0,0,0,0.35);">
+                            <span>LAT: <b id="varioSurfLatVal" style="color:#eef6ff;">0.0000°</b></span>
+                            <span>LON: <b id="varioSurfLonVal" style="color:#eef6ff;">0.0000°</b></span>
+                        </div>
+                    </div>
+                </div>
+                <div id="varioSurfTargetSlot"></div>
+            `;
+            bodyEl.dataset.varioViewMode = 'srv_gnd';
+            bodyEl.dataset.lastRenderHtml = '';
+        }
+
+        const gndMax = gndSpeed > 45 ? 60 : 45;
+        const gndPct = Math.max(0, Math.min(100, (gndSpeed / gndMax) * 100));
+        const warnSpd = 28;
+        const dangerSpd = 36;
+        const gCol = gndSpeed >= dangerSpd ? 'var(--ed-red)' : (gndSpeed >= warnSpd ? 'var(--ed-warning)' : (gndSpeed > 0.4 ? 'var(--ed-green)' : 'var(--ed-highlight)'));
+        const gState = gndSpeed >= dangerSpd ? 'HIGH SPEED' : (gndSpeed >= warnSpd ? 'FAST' : (gndSpeed > 0.4 ? 'DRIVING' : 'STOPPED'));
+
+        dashSetHtmlPreserveScroll(document.getElementById('varioSurfHeaderSlot'), headerStripHtml);
+        setT('varioGndTickTop', String(gndMax));
+        setT('varioGndTickHi', String(Math.round((gndMax * 2) / 3)));
+        setT('varioGndTickLo', String(Math.round(gndMax / 3)));
+
+        const gFill = document.getElementById('varioGndFill');
+        if (gFill) { gFill.style.height = `${gndPct.toFixed(1)}%`; gFill.style.backgroundColor = gCol; }
+        const gNeedle = document.getElementById('varioGndNeedle');
+        if (gNeedle) { gNeedle.style.bottom = `calc(${gndPct.toFixed(1)}% - 1px)`; gNeedle.style.boxShadow = `0 0 5px ${gCol}`; }
+        const gFrame = document.getElementById('varioGndFrame');
+        if (gFrame) gFrame.style.borderColor = gndSpeed >= dangerSpd ? 'var(--ed-red)' : 'var(--ed-border)';
+        const gCard = document.getElementById('varioGndCard');
+        if (gCard) { gCard.style.borderColor = gndSpeed >= dangerSpd ? 'var(--ed-red)' : 'var(--ed-border)'; gCard.style.borderLeftColor = gCol; }
+
+        const gStEl = document.getElementById('varioGndStateTxt');
+        if (gStEl) { gStEl.textContent = gState; gStEl.style.color = gCol; }
+        const gBig = document.getElementById('varioGndSpeedBig');
+        if (gBig) {
+            gBig.style.color = gCol;
+            const gHtml = `${gndSpeed.toFixed(1)} <span style="font-size:10px; font-weight:normal;">m/s</span>`;
+            if (gBig.dataset.lastH !== gHtml) { gBig.innerHTML = gHtml; gBig.dataset.lastH = gHtml; }
+        }
+        setT('varioGndSubInfo', `CARGO ${cargoVal ?? 0}T`);
+        setT('varioSurfHdgVal', `${String(curHdg).padStart(3, '0')}°`);
+        setT('varioSurfAltVal', fmtAlt(curAlt));
+        const fPct = srvFuelNum !== null ? Math.min(100, Math.round((srvFuelNum / Math.max(0.5, srvFuelNum)) * 100)) : null;
+        const thirdVal = document.getElementById('varioSurfThirdVal');
+        if (thirdVal) {
+            thirdVal.textContent = fPct !== null ? `${fPct}%` : '---';
+            thirdVal.style.color = (fPct !== null && fPct < 25) ? 'var(--ed-red)' : 'var(--ed-green)';
+        }
+        setT('varioSurfLatVal', `${curLat.toFixed(4)}°`);
+        setT('varioSurfLonVal', `${curLon.toFixed(4)}°`);
+        dashSetHtmlPreserveScroll(document.getElementById('varioSurfTargetSlot'), targetNavHtml);
+        return;
+    }
+
+    if (bodyEl.dataset.varioViewMode !== 'ship_vsi' || !document.getElementById('varioVsiNeedle')) {
+        bodyEl.innerHTML = `
+            <div id="varioHeaderSlot"></div>
+            <div id="varioVsiRow" style="display:flex; gap:8px; align-items:stretch;">
+                <div id="varioVsiFrame" style="display:flex; gap:5px; padding:6px 7px; background:rgba(0,0,0,0.52); border:1px solid var(--ed-border); flex-shrink:0; transition:border-color 0.2s;">
+                    <div style="display:flex; flex-direction:column; justify-content:space-between; align-items:flex-end; font-size:8.5px; color:#7789a0; height:118px; line-height:1; user-select:none; min-width:30px;">
+                        <span id="varioTickTop" style="color:var(--ed-highlight);">+60</span>
+                        <span id="varioTickMidPos">+30</span>
+                        <span style="color:#fff; font-weight:bold;">0</span>
+                        <span id="varioTickMidNeg">-30</span>
+                        <span id="varioTickBot" style="color:var(--ed-red);">-60</span>
+                    </div>
+                    <div style="position:relative; width:18px; height:118px; background:#070d16; border:1px solid rgba(140,172,208,0.28); overflow:hidden;">
+                        <div id="varioZoneSafe" style="position:absolute; left:0; right:0; top:50%; height:16%; background:rgba(0,255,102,0.10);"></div>
+                        <div id="varioZoneWarn" style="position:absolute; left:0; right:0; top:66%; height:16%; background:rgba(255,196,40,0.16); border-top:1px dashed rgba(255,196,40,0.65);"></div>
+                        <div id="varioZoneDanger" style="position:absolute; left:0; right:0; top:82%; bottom:0; background:rgba(255,51,51,0.20); border-top:1px dashed rgba(255,51,51,0.75);"></div>
+                        <div id="varioVsiFill" style="position:absolute; left:2px; right:2px; top:50%; height:0%; background:var(--ed-green); opacity:0.88; transition:top 0.30s cubic-bezier(0.22,1,0.36,1), height 0.30s cubic-bezier(0.22,1,0.36,1), background-color 0.2s linear;"></div>
+                        <div style="position:absolute; left:0; right:0; top:50%; height:1px; background:rgba(255,255,255,0.75);"></div>
+                        <div id="varioVsiNeedle" style="position:absolute; left:0; right:0; top:calc(50% - 1px); height:2px; background:#ffffff; transition:top 0.30s cubic-bezier(0.22,1,0.36,1);"></div>
+                    </div>
+                </div>
+
+                <div style="flex:1; min-width:0; display:flex; flex-direction:column; justify-content:space-between; gap:5px;">
+                    <div id="varioReadoutCard" style="padding:5px 8px; background:rgba(0,0,0,0.48); border:1px solid var(--ed-border); border-left:3px solid var(--ed-green); transition:border-color 0.2s;">
+                        <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
+                            <span style="font-size:9px; color:#8fa3bc; letter-spacing:0.6px;">VSI</span>
+                            <span id="varioStateTxt" style="font-size:9.5px; color:var(--ed-green); font-weight:bold; letter-spacing:0.6px;">LEVEL</span>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; align-items:baseline; gap:6px; margin-top:2px;">
+                            <b id="varioSpeedVal" style="color:var(--ed-green); font-size:15px;">0.0 <span style="font-size:10px; font-weight:normal;">m/s</span></b>
+                            <span id="varioSafeSink" style="font-size:9.5px; color:#8fa3bc;" title="Gravity-calibrated safe sink threshold">SAFE -20 m/s</span>
+                        </div>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:4px; font-size:10.5px;">
+                        <div class="mini-kpi-box" style="padding:4px 5px;">
+                            <div class="mini-kpi-label">ALT</div>
+                            <div id="varioAltVal" style="color:#fff; font-weight:bold;">0m</div>
+                        </div>
+                        <div class="mini-kpi-box" style="padding:4px 5px;">
+                            <div class="mini-kpi-label">GND</div>
+                            <div id="varioGndVal" style="color:var(--ed-highlight); font-weight:bold;">0m/s</div>
+                        </div>
+                        <div class="mini-kpi-box" style="padding:4px 5px;">
+                            <div class="mini-kpi-label">HDG</div>
+                            <div id="varioHdgVal" style="color:#fff; font-weight:bold;">000°</div>
+                        </div>
+                    </div>
+
+                    <div style="display:flex; justify-content:space-between; font-size:10px; color:#9bb0c9; padding:3px 6px; background:rgba(0,0,0,0.35);">
+                        <span>LAT: <b id="varioLatVal" style="color:#eef6ff;">0.0000°</b></span>
+                        <span>LON: <b id="varioLonVal" style="color:#eef6ff;">0.0000°</b></span>
+                    </div>
+                </div>
+            </div>
+            <div id="varioTargetSlot"></div>
+        `;
+        bodyEl.dataset.varioViewMode = 'ship_vsi';
+        bodyEl.dataset.lastRenderHtml = '';
+    }
+
+    const gFactor = Math.max(1.0, gravG || 1.0);
+    const warnSink = -(20 / Math.sqrt(gFactor));
+    const dangerSink = -(38 / Math.sqrt(gFactor));
+
+    const VSI_STEPS = [60, 250, 1000, 2500, 10000];
+    const absV = Math.abs(vertSpeed);
+    let maxScale = Number(bodyEl.dataset.varioScale || 60);
+    if (!VSI_STEPS.includes(maxScale)) maxScale = 60;
+    if (absV > maxScale) {
+        maxScale = VSI_STEPS.find(s => s >= absV) || 10000;
+    } else {
+        const smaller = VSI_STEPS.find(s => absV <= s * 0.75);
+        if (smaller && smaller < maxScale) maxScale = smaller;
+    }
+    bodyEl.dataset.varioScale = String(maxScale);
+
+    const fmtTick = (val, pfx) => {
+        const a = Math.abs(val);
+        if (a >= 1000) {
+            const k = a / 1000;
+            return `${pfx}${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+        }
+        return `${pfx}${Math.round(a)}`;
+    };
+
+    const midScale = maxScale / 2;
+    const clampedV = Math.max(-maxScale, Math.min(maxScale, vertSpeed));
+    const needleTopPct = 50 - (clampedV / maxScale) * 50;
+    const fillTopPct = clampedV >= 0 ? needleTopPct : 50;
+    const fillHeightPct = Math.abs(needleTopPct - 50);
+
+    const warnTopPct = Math.min(100, 50 + (Math.abs(warnSink) / maxScale) * 50);
+    const dangerTopPct = Math.min(100, 50 + (Math.abs(dangerSink) / maxScale) * 50);
+
+    const vCol = vertSpeed <= dangerSink
+        ? 'var(--ed-red)'
+        : (vertSpeed <= warnSink
+            ? 'var(--ed-warning)'
+            : (vertSpeed > 0.4 ? 'var(--ed-highlight)' : 'var(--ed-green)'));
+    const vSign = vertSpeed > 0.2 ? '+' : '';
+    const vStateTxt = landed
+        ? 'TOUCHDOWN'
+        : (vertSpeed <= dangerSink
+            ? 'HIGH SINK!'
+            : (vertSpeed <= warnSink
+                ? 'FAST DESCENT'
+                : (vertSpeed < -0.4 ? 'SAFE DESCENT' : (vertSpeed > 0.4 ? 'CLIMBING' : 'LEVEL'))));
+
+    dashSetHtmlPreserveScroll(document.getElementById('varioHeaderSlot'), headerStripHtml);
+    const frame = document.getElementById('varioVsiFrame');
+    if (frame) frame.style.borderColor = vertSpeed <= dangerSink ? 'var(--ed-red)' : 'var(--ed-border)';
+
+    setT('varioTickTop', fmtTick(maxScale, '+'));
+    setT('varioTickMidPos', fmtTick(midScale, '+'));
+    setT('varioTickMidNeg', fmtTick(midScale, '-'));
+    setT('varioTickBot', fmtTick(maxScale, '-'));
+
+    const zSafe = document.getElementById('varioZoneSafe');
+    const zWarn = document.getElementById('varioZoneWarn');
+    const zDanger = document.getElementById('varioZoneDanger');
+    if (zSafe) zSafe.style.height = `${Math.max(0, warnTopPct - 50).toFixed(1)}%`;
+    if (zWarn) {
+        zWarn.style.top = `${warnTopPct.toFixed(1)}%`;
+        zWarn.style.height = `${Math.max(0, dangerTopPct - warnTopPct).toFixed(1)}%`;
+    }
+    if (zDanger) zDanger.style.top = `${dangerTopPct.toFixed(1)}%`;
+
+    const fill = document.getElementById('varioVsiFill');
+    if (fill) {
+        fill.style.top = `${fillTopPct.toFixed(1)}%`;
+        fill.style.height = `${fillHeightPct.toFixed(1)}%`;
+        fill.style.backgroundColor = vCol;
+    }
+    const needle = document.getElementById('varioVsiNeedle');
+    if (needle) {
+        needle.style.top = `calc(${needleTopPct.toFixed(1)}% - 1px)`;
+        needle.style.boxShadow = `0 0 5px ${vCol}`;
+    }
+
+    const rCard = document.getElementById('varioReadoutCard');
+    if (rCard) {
+        rCard.style.borderColor = vertSpeed <= dangerSink ? 'var(--ed-red)' : 'var(--ed-border)';
+        rCard.style.borderLeftColor = vCol;
+    }
+    const stEl = document.getElementById('varioStateTxt');
+    if (stEl) { stEl.textContent = vStateTxt; stEl.style.color = vCol; }
+    const spdEl = document.getElementById('varioSpeedVal');
+    if (spdEl) {
+        spdEl.style.color = vCol;
+        const dispNum = absV >= 100 ? Math.round(vertSpeed).toLocaleString() : vertSpeed.toFixed(1);
+        const spdHtml = `${vSign}${dispNum} <span style="font-size:10px; font-weight:normal;">m/s</span>`;
+        if (spdEl.dataset.lastH !== spdHtml) { spdEl.innerHTML = spdHtml; spdEl.dataset.lastH = spdHtml; }
+    }
+    setT('varioSafeSink', `SAFE ${Math.round(warnSink)} m/s`);
+    setT('varioAltVal', fmtAlt(curAlt));
+    setT('varioGndVal', fmtSpd(gndSpeed));
+    setT('varioHdgVal', `${String(curHdg).padStart(3, '0')}°`);
+    setT('varioLatVal', `${curLat.toFixed(4)}°`);
+    setT('varioLonVal', `${curLon.toFixed(4)}°`);
+    dashSetHtmlPreserveScroll(document.getElementById('varioTargetSlot'), targetNavHtml);
 }
 window.updateVariometerPanel = updateVariometerPanel;
 
-// --- DEDICATED DASHBOARD EXOBIOLOGY PANEL (BIO-RADAR + SRV/SUIT STRIP + SMART ACCORDIONS) ---
+// --- DEDICATED DASHBOARD EXOBIOLOGY PANEL (CLEAN ACCORDIONS; BIO-RADAR HOSTED IN SURFACE OPS) ---
 function updateExobioPanel(payload) {
     if (!dashWidgetsState.panelExobio) return;
     const statusBox = document.getElementById('exoPanelStatusBadge');
@@ -2084,12 +2564,14 @@ function updateExobioPanel(payload) {
     const flags = Number(st.Flags || 0);
     const flags2 = Number(st.Flags2 || 0);
 
-    const inSrv = (flags & 67108864) !== 0;
     const onFoot = (flags2 & 1) !== 0;
-    const onSurface = ((flags & 2097152) !== 0) || inSrv || onFoot;
+    const inSlv = !onFoot && ((flags2 & 4194304) !== 0);
+    const inSrv = !onFoot && !inSlv && ((flags & 67108864) !== 0);
+    const onSurface = ((flags & 2097152) !== 0) || inSrv || inSlv || onFoot;
 
     if (statusBox) {
-        if (inSrv) { statusBox.className = 'ed-badge ok'; statusBox.innerText = 'IN SRV'; }
+        if (inSlv) { statusBox.className = 'ed-badge info'; statusBox.innerText = 'IN SLV'; }
+        else if (inSrv) { statusBox.className = 'ed-badge ok'; statusBox.innerText = 'IN SRV'; }
         else if (onFoot) { statusBox.className = 'ed-badge info'; statusBox.innerText = 'ON FOOT'; }
         else if (onSurface) { statusBox.className = 'ed-badge warn'; statusBox.innerText = 'SURFACE'; }
         else { statusBox.className = 'ed-badge info'; statusBox.innerText = 'SYSTEM BIO'; }
@@ -2105,133 +2587,23 @@ function updateExobioPanel(payload) {
     const curBodyId = j.currentBody?.bodyId ?? null;
     const curBodyName = String(st.BodyName || j.currentBody?.bodyName || '').trim();
     const curBodyNameLow = curBodyName.toLowerCase();
-    const matchedBody = bodies.find(b =>
-        (curBodyId !== null && curBodyId !== undefined && Number(curBodyId) === Number(b.bodyId)) ||
-        (!!curBodyNameLow && (String(b.name || '').toLowerCase() === curBodyNameLow || String(b.shortName || '').toLowerCase() === curBodyNameLow))
-    ) || null;
-
-    const gravG = (st.Gravity !== undefined && Number(st.Gravity) > 0)
-        ? Number(st.Gravity)
-        : (matchedBody && matchedBody.gravityG ? Number(matchedBody.gravityG) : 0);
-    const tempK = (st.Temperature !== undefined && Number(st.Temperature) > 0)
-        ? Math.round(Number(st.Temperature))
-        : (matchedBody && matchedBody.tempK ? Math.round(matchedBody.tempK) : 0);
-    const hdgDeg = st.Heading !== undefined ? Math.round(Number(st.Heading)) : null;
-    const fuelVal = st.Fuel && st.Fuel.FuelMain !== undefined ? Number(st.Fuel.FuelMain).toFixed(2) : null;
-    const cargoVal = st.Cargo !== undefined ? Number(st.Cargo) : null;
-
-    // 1. Compact SRV / Suit Surface Telemetry Strip (shown whenever on surface / SRV / on foot)
-    let surfaceStripHtml = '';
-    if (onSurface) {
-        const gravCol = gravG >= 2.5 ? 'var(--ed-red)' : (gravG >= 1.5 ? 'var(--ed-warning)' : 'var(--ed-green)');
-        const extraTxt = inSrv
-            ? `SRV ${fuelVal ?? '—'}T${cargoVal !== null ? ` · Cargo ${cargoVal}T` : ''}`
-            : (onFoot ? `ON FOOT${st.Oxygen !== undefined ? ` · O2 ${Math.round(Number(st.Oxygen) * 100)}%` : ''}` : 'APPROACH');
-        surfaceStripHtml = `
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:4px 8px; background:rgba(0,209,255,0.07); border:1px solid rgba(0,209,255,0.22); margin-bottom:6px; font-size:10.5px; flex-wrap:wrap;">
-                <span style="color:#fff; font-weight:bold;">${dashEsc(curBodyName || 'Surface')}</span>
-                <span><b style="color:${gravCol};">${gravG > 0 ? `${gravG.toFixed(2)}G` : '—'}</b> · <span style="color:#d6e6f5;">${tempK > 0 ? `${tempK}K` : '—'}</span></span>
-                <span style="color:var(--ed-orange);">${extraTxt}</span>
-            </div>
-        `;
-    }
-
-    // 2. Rotating Head-Up Surface Compass & Bio-Radar (shown whenever 1/3 or 2/3 sample is active)
     const distList = Array.isArray(window.edExobioDistanceState) ? window.edExobioDistanceState : [];
-    const buildBioRadarSvg = (item, liveHdg) => {
-        const size = 108;
-        const cx = size * 0.5, cy = size * 0.5, outerR = 45, divR = 30;
-        const minReq = Math.max(1, Number(item.minDistanceM || 500));
-        const hasHdg = liveHdg !== null && liveHdg !== undefined && !Number.isNaN(Number(liveHdg));
-        const hdg = hasHdg ? Number(liveHdg) : 0;
-        const pts = Array.isArray(item.points) ? item.points : [];
 
-        const cardHtml = [
-            { lbl: 'N', deg: 0, col: '#ff7100' },
-            { lbl: 'E', deg: 90, col: '#8fa3bc' },
-            { lbl: 'S', deg: 180, col: '#8fa3bc' },
-            { lbl: 'W', deg: 270, col: '#8fa3bc' }
-        ].map(c => {
-            const relRad = ((c.deg - hdg) - 90) * (Math.PI / 180);
-            return `<text x="${(cx + Math.cos(relRad) * (outerR - 6)).toFixed(1)}" y="${(cy + Math.sin(relRad) * (outerR - 6)).toFixed(1)}" fill="${c.col}" font-family="monospace" font-size="8" font-weight="bold" text-anchor="middle" dominant-baseline="central">${c.lbl}</text>`;
-        }).join('');
-
-        const markersHtml = pts.map(pt => {
-            const relRad = ((Number(pt.bearingDeg || 0) - hdg) - 90) * (Math.PI / 180);
-            const rPx = Math.min(outerR - 10, Math.min(1.42, Number(pt.distM || 0) / minReq) * divR);
-            const px = cx + Math.cos(relRad) * rPx, py = cy + Math.sin(relRad) * rPx;
-            const mCol = Number(pt.distM || 0) >= minReq ? '#00ff66' : '#ff5a36';
-            return `
-                <line x1="${cx}" y1="${cy}" x2="${px.toFixed(1)}" y2="${py.toFixed(1)}" stroke="${mCol}" stroke-opacity="0.48" stroke-width="1" stroke-dasharray="2,2"/>
-                <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4.6" fill="rgba(5,10,18,0.92)" stroke="${mCol}" stroke-width="1.35"/>
-                <text x="${px.toFixed(1)}" y="${py.toFixed(1)}" fill="${mCol}" font-family="monospace" font-size="6.5" font-weight="bold" text-anchor="middle" dominant-baseline="central">S${pt.idx}</text>
-            `;
-        }).join('');
-
-        const ringCol = item.ready ? '#00ff66' : '#00d1ff';
-        return `
-            <svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" style="flex-shrink:0; background:radial-gradient(circle, rgba(0,209,255,0.08) 0%, rgba(4,8,15,0.92) 76%); border:1px solid rgba(0,209,255,0.28); border-radius:2px;">
-                <circle cx="${cx}" cy="${cy}" r="${outerR}" fill="none" stroke="rgba(140,172,208,0.34)" stroke-width="1"/>
-                <circle cx="${cx}" cy="${cy}" r="${divR}" fill="${item.ready ? 'rgba(0,255,102,0.06)' : 'rgba(255,90,54,0.06)'}" stroke="${ringCol}" stroke-width="1.15" stroke-dasharray="3,2.5"/>
-                <line x1="${cx}" y1="${cy - outerR}" x2="${cx}" y2="${cy - outerR + 4}" stroke="#ffffff" stroke-width="1.4"/>
-                ${cardHtml}
-                ${markersHtml}
-                <polygon points="${cx},${cy - 5.2} ${cx - 3.8},${cy + 3.8} ${cx},${cy + 1.6} ${cx + 3.8},${cy + 3.8}" fill="${ringCol}" stroke="#04101a" stroke-width="0.6"/>
-            </svg>
-        `;
-    };
-
-    const renderThreePips = (samples, isDone) => {
-        const cnt = isDone ? 3 : Math.max(0, Math.min(3, Number(samples || 0)));
-        return [1, 2, 3].map(n => {
-            const filled = n <= cnt;
-            const bg = isDone ? 'var(--ed-green)' : (filled ? 'var(--ed-highlight)' : 'rgba(0,0,0,0.55)');
-            const border = isDone ? 'var(--ed-green)' : (filled ? 'var(--ed-highlight)' : 'var(--ed-border)');
-            return `<span style="display:inline-block; width:13px; height:6px; margin-left:2px; background:${bg}; border:1px solid ${border};"></span>`;
-        }).join('');
-    };
-
-    let radarHtml = '';
-    if (distList.length > 0) {
-        radarHtml = distList.map(d => {
+    // Compact 1-line fallback distance strip ONLY when Surface Ops panel is closed
+    let compactFallbackHtml = '';
+    if (!dashWidgetsState.panelVariometer && distList.length > 0) {
+        compactFallbackHtml = distList.map(d => {
             const minReq = Math.max(1, Number(d.minDistanceM || 500));
             const curD = d.currentDistM;
-            const pct = curD !== null ? Math.min(100, Math.round((curD / minReq) * 100)) : 0;
-            const remainM = curD !== null ? Math.max(0, minReq - curD) : minReq;
             const col = d.ready ? 'var(--ed-green)' : 'var(--ed-highlight)';
-            const liveHdg = hdgDeg !== null ? hdgDeg : (d.headingDeg ?? null);
-            const pts = Array.isArray(d.points) ? d.points : [];
-            const ptLines = pts.length > 0
-                ? pts.map(pt => {
-                    const pCol = pt.distM >= minReq ? 'var(--ed-green)' : 'var(--ed-orange)';
-                    return `<div style="display:flex; justify-content:space-between; font-size:10px; color:#9bb0c9;">
-                        <span>Sample #${pt.idx}</span>
-                        <span style="color:${pCol}; font-weight:bold;">${pt.distM}m · ${String(pt.bearingDeg).padStart(3, '0')}°</span>
-                    </div>`;
-                }).join('')
-                : `<div style="font-size:10px; color:#7789a0;">Move on surface to lock GPS coordinates.</div>`;
-
-            return `
-                <div style="display:flex; gap:9px; align-items:center; padding:6px 8px; background:rgba(0,0,0,0.54); border:1px solid ${d.ready ? 'rgba(0,255,102,0.48)' : 'rgba(0,209,255,0.32)'}; border-left:3px solid ${col}; margin-bottom:7px;">
-                    ${buildBioRadarSvg(d, liveHdg)}
-                    <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:3px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                            <span style="color:#fff; font-weight:bold; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(d.species)}</span>
-                            <div style="flex-shrink:0;">${renderThreePips(d.samples, d.samples >= 3)}</div>
-                        </div>
-                        <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px;">
-                            <span style="color:${col}; font-weight:bold;">${d.ready ? `✓ READY (${curD}m)` : (curD !== null ? `${curD}m / ${minReq}m (${remainM}m left)` : `Min ${minReq}m`)}</span>
-                            <span style="color:#8fa3bc; font-size:9.5px;">${liveHdg !== null ? `HDG ${String(Math.round(liveHdg)).padStart(3, '0')}°` : 'N-UP'}</span>
-                        </div>
-                        <div class="ed-bar-track" style="height:5px;"><div class="ed-bar-fill" style="width:${pct}%; background:${col};"></div></div>
-                        <div style="display:flex; flex-direction:column; gap:2px; margin-top:2px; padding-top:3px; border-top:1px dashed rgba(255,255,255,0.08);">${ptLines}</div>
-                    </div>
-                </div>
-            `;
+            return `<div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 7px; margin-bottom:5px; background:rgba(0,0,0,0.48); border:1px solid ${col}; font-size:10.5px;">
+                <span style="color:#fff; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(d.species)} (${d.samples}/3)</span>
+                <span style="color:${col}; font-weight:bold; flex-shrink:0;">${d.ready ? `✓ READY (${curD}m)` : (curD !== null ? `${curD}/${minReq}m` : `Min ${minReq}m`)}</span>
+            </div>`;
         }).join('');
     }
 
-    // 3. Smart Exobio Body Accordions (auto-expanded ON body, auto-collapsed OFF body, 1-click manual toggle)
+    // Smart Exobio Body Accordions (auto-expanded ON body, auto-collapsed OFF body, 1-click manual toggle)
     window._dashMiniExoOpen = window._dashMiniExoOpen || {};
     const sysKeyPrefix = String((exp && exp.systemName) || '').trim().toLowerCase();
     const curBodyTrackKey = `${sysKeyPrefix}|${curBodyId ?? ''}|${curBodyNameLow}`;
@@ -2244,10 +2616,12 @@ function updateExobioPanel(payload) {
     if (bioBodies.length > 0) {
         accHtml = bioBodies.map(b => {
             const bp = b.bioProgress || { total: Number(b.bioSignals || 0), done: 0, active: 0, complete: false, confirmedByDss: false, checklist: [] };
+            const noFootBlock = dashIsDisembarkBlocked(b);
+            const nightSideOnly = dashIsNightSideRequired(b);
             const allDone = bp.complete || (bp.total > 0 && bp.done >= bp.total);
-            const has5x = b.bioFirstBonus !== undefined
+            const has5x = !noFootBlock && (b.bioFirstBonus !== undefined
                 ? !!b.bioFirstBonus
-                : (dashCanBodyHaveFirstFootfall(b, !!(exp && exp.isPopulated)) && (!b.wasDiscovered || !b.wasFootfalled || !!b.footfalledByCmdr));
+                : (dashCanBodyHaveFirstFootfall(b, !!(exp && exp.isPopulated)) && (!b.wasDiscovered || !b.wasFootfalled || !!b.footfalledByCmdr)));
             const ff5xHtml = has5x
                 ? (b.footfalledByCmdr
                     ? `<span style="color:var(--ed-green); font-size:9.5px; margin-left:3px;" title="First Footfall claimed — 5x bonus">${dashSigIcon('flag')} 5×</span>`
@@ -2260,7 +2634,7 @@ function updateExobioPanel(payload) {
             const accKey = `${sysKeyPrefix}|${b.bodyId}`;
             const isOpen = window._dashMiniExoOpen[accKey] !== undefined
                 ? !!window._dashMiniExoOpen[accKey]
-                : isOnThisBody;
+                : (isOnThisBody && !noFootBlock);
 
             const list = Array.isArray(bp.checklist) ? bp.checklist.slice() : [];
             if (!bp.confirmedByDss) {
@@ -2292,8 +2666,8 @@ function updateExobioPanel(payload) {
                             <span style="color:#8fa3bc; font-size:10px;">${distTxt}${chTxt}</span>
                         </div>
                         <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-                            <div>${renderThreePips(item.samples, itemDone)}</div>
-                            <span style="color:${itemDone ? 'var(--ed-green)' : 'var(--ed-orange)'}; font-weight:bold; font-size:10.5px; min-width:44px; text-align:right;">${dashFmtCR(item.effectiveValue || item.baseValue)}</span>
+                            <div>${dashRenderBioThreePips(item.samples, itemDone)}</div>
+                            <span style="color:${noFootBlock ? '#7789a0' : (itemDone ? 'var(--ed-green)' : 'var(--ed-orange)')}; ${noFootBlock ? 'text-decoration:line-through;' : ''} font-weight:bold; font-size:10.5px; min-width:44px; text-align:right;">${dashFmtCR(noFootBlock ? item.baseValue : (item.effectiveValue || item.baseValue))}</span>
                         </div>
                     </div>
                 `;
@@ -2302,29 +2676,45 @@ function updateExobioPanel(payload) {
             const hereTag = isOnThisBody
                 ? `<span style="font-family:monospace; font-size:9px; color:var(--ed-highlight); border:1px solid rgba(0,209,255,0.45); background:rgba(0,209,255,0.12); padding:0 4px;">HERE</span>`
                 : '';
+            const footWarnPill = noFootBlock
+                ? `<span style="font-family:monospace; font-size:9px; font-weight:bold; color:var(--ed-red); border:1px solid rgba(255,51,51,0.55); background:rgba(255,51,51,0.14); padding:0 4px;" title="Cannot disembark on foot (${Number(b.gravityG || 0).toFixed(2)}G >= 2.70G) — SRV Codex scan only, no Genetic Sampling">NO FOOT</span>`
+                : (nightSideOnly
+                    ? `<span style="font-family:monospace; font-size:9px; font-weight:bold; color:var(--ed-warning); border:1px solid rgba(255,196,40,0.55); background:rgba(255,196,40,0.12); padding:0 4px;" title="Extreme surface heat (${b.tempK}K > 800K) — Land on night/shadow side to disembark">NIGHT SIDE</span>`
+                    : '');
+            const noticeHtml = isOpen && noFootBlock
+                ? `<div style="padding:4px 6px; background:rgba(255,51,51,0.10); border-left:2px solid var(--ed-red); color:#ffb3b3; font-size:10px;">CANNOT DISEMBARK (${Number(b.gravityG || 0).toFixed(2)}G &ge; 2.70G) — SRV Codex only, no Genetic Sampling.</div>`
+                : (isOpen && nightSideOnly
+                    ? `<div style="padding:4px 6px; background:rgba(255,196,40,0.09); border-left:2px solid var(--ed-warning); color:#ffe08a; font-size:10px;">EXTREME HEAT (${b.tempK}K &gt; 800K) — Land on night / shadow side (&lt; 800K local) to disembark.</div>`
+                    : '');
+            const rightValHtml = noFootBlock
+                ? `<span style="color:#8f7078; text-decoration:line-through; font-size:10.5px; flex-shrink:0;" title="Unavailable on foot (>= 2.70G) — SRV Codex scan only">${Number(b.estBioUnreachable || 0) > 0 ? dashFmtCR(b.estBioUnreachable) : 'SRV ONLY'}</span>`
+                : `<span style="color:var(--ed-green); font-weight:bold; flex-shrink:0;">${dashFmtCR(b.estBioValue)}${ff5xHtml}</span>`;
+            const bioBadgeCol = noFootBlock ? '#8f7078' : (allDone ? 'var(--ed-green)' : 'var(--ed-highlight)');
+            const bioBadgeTip = noFootBlock ? `Biological signals: ${bp.total || list.length} (Cannot disembark >= 2.70G — SRV Codex only)` : `Biological signals: ${bp.done}/${bp.total || list.length}`;
 
             return `
-                <div style="background:rgba(0,0,0,0.38); border:1px solid ${isOnThisBody ? 'rgba(0,209,255,0.45)' : (allDone ? '#264234' : 'rgba(255,255,255,0.08)')}; margin-bottom:5px;">
+                <div style="background:rgba(0,0,0,0.38); border:1px solid ${noFootBlock ? 'rgba(255,51,51,0.45)' : (isOnThisBody ? 'rgba(0,209,255,0.45)' : (allDone ? '#264234' : 'rgba(255,255,255,0.08)'))}; margin-bottom:5px;">
                     <div onclick="toggleMiniExoAccordion('${dashEsc(accKey)}', ${isOpen ? 'true' : 'false'})" style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:5px 8px; cursor:pointer; background:rgba(255,255,255,0.025); user-select:none;">
                         <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:flex; align-items:center; gap:5px; min-width:0;">
                             <span style="color:var(--ed-highlight); font-size:9.5px;">${isOpen ? '▼' : '▶'}</span>
                             <span style="color:#fff; font-weight:bold;">${dashEsc(b.shortName || b.name)}</span>
                             ${hereTag}
-                            ${dashSigBadge(allDone ? 'check' : 'bio', `${bp.done}/${bp.total || list.length}`, `BIO ${bp.done}/${bp.total || list.length}`, allDone ? 'var(--ed-green)' : 'var(--ed-highlight)', `Biological signals: ${bp.done}/${bp.total || list.length}`)}
+                            ${footWarnPill}
+                            ${dashSigBadge(noFootBlock ? 'bio' : (allDone ? 'check' : 'bio'), `${bp.done}/${bp.total || list.length}`, `BIO ${bp.done}/${bp.total || list.length}`, bioBadgeCol, bioBadgeTip)}
                         </div>
-                        <span style="color:var(--ed-green); font-weight:bold; flex-shrink:0;">${dashFmtCR(b.estBioValue)}${ff5xHtml}</span>
+                        ${rightValHtml}
                     </div>
-                    ${itemsHtml ? `<div style="display:flex; flex-direction:column; gap:3px; padding:4px 6px 6px 6px; border-top:1px dashed rgba(255,255,255,0.07);">${itemsHtml}</div>` : ''}
+                    ${(noticeHtml || itemsHtml) ? `<div style="display:flex; flex-direction:column; gap:3px; padding:4px 6px 6px 6px; border-top:1px dashed rgba(255,255,255,0.07);">${noticeHtml}${itemsHtml}</div>` : ''}
                 </div>
             `;
         }).join('');
     } else if (activeSamples.length === 0 && atmoNoBio.length > 0) {
         accHtml = `<div style="color:var(--ed-highlight); text-align:center; padding:12px 6px; font-size:11.5px;">${dashSigIcon('poi', '', 'margin-right:4px;')}${atmoNoBio.length} possible ${atmoNoBio.length === 1 ? 'body' : 'bodies'} of interest (${atmoNoBio.map(b => dashEsc(b.shortName || b.name)).slice(0, 3).join(', ')}) — no bio signals logged yet.</div>`;
-    } else if (!radarHtml) {
+    } else if (!compactFallbackHtml) {
         accHtml = `<div style="color:#7789a0; text-align:center; padding:16px 6px; font-style:italic; font-size:12px;">No biological signals detected in this system yet.</div>`;
     }
 
-    dashSetHtmlPreserveScroll(bodyEl, surfaceStripHtml + radarHtml + accHtml);
+    dashSetHtmlPreserveScroll(bodyEl, compactFallbackHtml + accHtml);
 }
 window.updateExobioPanel = updateExobioPanel;
 window.updateSurfaceSrvPanel = updateExobioPanel;
@@ -3592,6 +3982,8 @@ function updateDashboardMiniWidgets(payload) {
                     const badges = [];
                     if (Number(b.thargoidSignals || 0) > 0) badges.push(dashSigBadge('thargoid', `${b.thargoidSignals}`, `TH:${b.thargoidSignals}`, 'var(--ed-red)', 'Thargoid signals'));
                     if (Number(b.guardianSignals || 0) > 0) badges.push(dashSigBadge('guardian', `${b.guardianSignals}`, `GR:${b.guardianSignals}`, 'var(--ed-green)', 'Guardian signals'));
+                    const noFootBlock = dashIsDisembarkBlocked(b);
+                    const nightSideOnly = dashIsNightSideRequired(b);
                     if (!isStar) {
                         if (pcLow.includes('earthlike')) badges.push(dashSigBadge('elw', '', 'ELW', 'var(--ed-green)', 'Earth-Like World'));
                         else if (pcLow.includes('water world')) badges.push(dashSigBadge('ww', '', 'WW', 'var(--ed-highlight)', 'Water World'));
@@ -3599,15 +3991,18 @@ function updateDashboardMiniWidgets(payload) {
                         if (isTfc) badges.push(dashSigBadge('tfc', '', 'TFC', 'var(--ed-green)', 'Terraformable'));
                         if (b.mappedByCmdr) badges.push(dashSigBadge('check', '', 'DSS', 'var(--ed-highlight)', 'Surface Mapped'));
                         if (b.landable) badges.push(dashSigBadge(dashIsAtmoLandable(b) ? 'poi' : 'land', '', dashIsAtmoLandable(b) ? 'ATMO' : 'LAND', 'var(--ed-highlight)', dashIsAtmoLandable(b) ? `Landable (${b.atmosphere})` : 'Landable'));
+                        if (noFootBlock) badges.push(`<span class="exp-sig-pill" style="color:var(--ed-red); border-color:rgba(255,51,51,0.55); background:rgba(255,51,51,0.12); font-size:9px; padding:0 4px;" title="${dashEsc(`Cannot disembark on foot (${Number(b.gravityG || 0).toFixed(2)}G >= 2.70G) — SRV Codex only`)}">NO FOOT</span>`);
+                        else if (nightSideOnly) badges.push(`<span class="exp-sig-pill" style="color:var(--ed-warning); border-color:rgba(255,196,40,0.55); background:rgba(255,196,40,0.10); font-size:9px; padding:0 4px;" title="${dashEsc(`Extreme heat (${b.tempK}K > 800K) — Land on night/shadow side to disembark`)}">NIGHT</span>`);
                     }
                     if (bp.total > 0) {
-                        const bioCol = bp.complete ? 'var(--ed-green)' : (adv.highBio ? '#ffd166' : 'var(--ed-green)');
-                        badges.push(dashSigBadge(bp.complete ? 'check' : 'bio', `${bp.done}/${bp.total}`, `B:${bp.done}/${bp.total}`, bioCol, `Biological signals: ${bp.done}/${bp.total}`));
+                        const bioCol = noFootBlock ? '#8f7078' : (bp.complete ? 'var(--ed-green)' : (adv.highBio ? '#ffd166' : 'var(--ed-green)'));
+                        const bioTip = noFootBlock ? `Biological signals: ${bp.total} (Cannot disembark >= 2.70G — SRV Codex only)` : `Biological signals: ${bp.done}/${bp.total}`;
+                        badges.push(dashSigBadge(noFootBlock ? 'bio' : (bp.complete ? 'check' : 'bio'), `${bp.done}/${bp.total}`, `B:${bp.done}/${bp.total}`, bioCol, bioTip));
                     }
                     if (Number(b.geoSignals || 0) > 0) badges.push(dashSigBadge('geo', `${b.geoSignals}`, `G:${b.geoSignals}`, 'var(--ed-orange)', `Geological: ${b.geoSignals}`));
                     if (Array.isArray(b.rings) && b.rings.length > 0) badges.push(dashSigBadge('ring', '', 'RING', '#c2d0e0', 'Ringed'));
 
-                    const worth = Number(b.totalWorth || ((b.estValue || 0) + (b.estBioValue || 0)));
+                    const worth = Number(b.totalWorth || ((b.estValue || 0) + (noFootBlock ? 0 : (b.estBioValue || 0))));
                     const starSq = isStar ? dashRenderStarSquare(b.starType, b.starCategory) : '';
                     const dispLbl = (typeof window.expFormatBodyLabel === 'function') ? window.expFormatBodyLabel(b, sysName) : (b.shortName || b.name);
                     const rowBorder = isSel
@@ -3670,6 +4065,7 @@ function updateDashboardMiniWidgets(payload) {
             if (isLiveSys || locBodyName || (locBodyId !== null && locBodyId !== undefined)) {
                 let mode = 'SHIP';
                 if ((fl2 & 1) !== 0) mode = 'ON FOOT';
+                else if ((fl2 & 4194304) !== 0) mode = 'SLV';
                 else if ((fl1 & 67108864) !== 0) mode = 'SRV';
                 playerLocation = {
                     bodyId: locBodyId,
@@ -4061,32 +4457,34 @@ function showView(view, btn) {
                 </div>
 
                 <!-- EXTRA WINDOW 9: LIVE SPACE SIGNALS & FSS-SCAN MONITOR (TODO-018) -->
-                <div class="hud-panel card layout-panel" id="panelMiniHge" style="padding:14px;">
+                <div class="hud-panel card layout-panel" id="panelMiniHge" style="padding:12px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:7px; flex-shrink:0;">
-                        <h3 class="hud-title layout-drag-handle" style="margin:0;">SPACE SIGNALS &amp; FSS</h3>
-                        <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+                        <h3 class="hud-title layout-drag-handle" style="margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">SPACE SIGNALS &amp; FSS</h3>
+                        <button type="button" class="btn btn-outline btn-small" style="padding:2px 7px; font-size:10px; flex-shrink:0;" onclick="window.explorerMainMode='live'; window.explorerRightTab='signals'; showView('explorer', document.getElementById('navExplorer'))" title="Open full Signals view in Explorer">OPEN ↗</button>
+                    </div>
+                    <div style="background:rgba(0,0,0,0.48); border-left:3px solid var(--ed-orange); padding:5px 8px; font-family:monospace; font-size:11px; margin-bottom:6px; flex-shrink:0; display:flex; align-items:baseline; gap:6px; flex-wrap:wrap;">
+                        <span style="color:var(--ed-orange); font-weight:bold; flex-shrink:0;">EXPECTED HGE:</span>
+                        <span id="miniHgeDrop" style="color:#fff;">---</span>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px; flex-shrink:0; flex-wrap:wrap;">
+                        <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
                             <span id="miniSigFssBadge" class="ed-badge info">0 SIG</span>
                             <span id="miniHgeBadge" class="ed-badge ok" style="display:none;">0 HGE</span>
                             <span id="miniSigAxBadge" class="ed-badge danger" style="display:none;">0 AX</span>
                             <span id="miniSigGrdBadge" class="ed-badge ok" style="display:none; border-color:#00ffaa; color:#00ffaa;">0 GRD</span>
-                            <select id="miniSigSortSelect" onchange="setDashSignalsSort(this.value)" title="Sort space signals" style="padding:2px 5px; font-size:10px; font-family:monospace; background:rgba(5,10,18,0.88); border:1px solid var(--ed-border); color:var(--ed-highlight); cursor:pointer;">
-                                <option value="prio" ${(window.dashSignalsSort || 'prio') === 'prio' ? 'selected' : ''}>⇅ PRIO</option>
-                                <option value="time_asc" ${window.dashSignalsSort === 'time_asc' ? 'selected' : ''}>⏱ TIME ↑</option>
-                                <option value="time_desc" ${window.dashSignalsSort === 'time_desc' ? 'selected' : ''}>⏱ TIME ↓</option>
-                                <option value="threat" ${window.dashSignalsSort === 'threat' ? 'selected' : ''}>⚠ THREAT</option>
-                            </select>
-                            <button type="button" class="btn btn-outline btn-small" style="padding:2px 7px; font-size:10.5px;" onclick="window.explorerMainMode='live'; window.explorerRightTab='signals'; showView('explorer', document.getElementById('navExplorer'))" title="Open full Signals view in Explorer">OPEN ↗</button>
                         </div>
+                        <select id="miniSigSortSelect" onchange="setDashSignalsSort(this.value)" title="Sort space signals" style="width:auto; min-width:0; flex-shrink:0; padding:2px 6px; font-size:10px; font-family:monospace; background:rgba(5,10,18,0.88); border:1px solid var(--ed-border); color:var(--ed-highlight); cursor:pointer;">
+                            <option value="prio" ${(window.dashSignalsSort || 'prio') === 'prio' ? 'selected' : ''}>⇅ PRIO</option>
+                            <option value="time_asc" ${window.dashSignalsSort === 'time_asc' ? 'selected' : ''}>⏱ TIME ↑</option>
+                            <option value="time_desc" ${window.dashSignalsSort === 'time_desc' ? 'selected' : ''}>⏱ TIME ↓</option>
+                            <option value="threat" ${window.dashSignalsSort === 'threat' ? 'selected' : ''}>⚠ THREAT</option>
+                        </select>
                     </div>
-                    <div style="background:rgba(0,0,0,0.48); border-left:3px solid var(--ed-orange); padding:5px 8px; font-family:monospace; font-size:11px; margin-bottom:7px; flex-shrink:0; display:flex; align-items:baseline; gap:6px; flex-wrap:wrap;">
-                        <span style="color:var(--ed-orange); font-weight:bold; flex-shrink:0;">EXPECTED HGE:</span>
-                        <span id="miniHgeDrop" style="color:#fff;">---</span>
-                    </div>
-                    <div style="display:flex; gap:4px; margin-bottom:7px; flex-wrap:wrap; flex-shrink:0;">
-                        <div id="miniSigTabAll" class="mini-exp-tab dash-sig-tab ${(window.dashSignalsTab || 'all') === 'all' ? 'active-tab' : ''}" data-tab="all" onclick="switchDashSignalsTab('all')">ALL (0)</div>
-                        <div id="miniSigTabMats" class="mini-exp-tab dash-sig-tab ${window.dashSignalsTab === 'mats' ? 'active-tab' : ''}" data-tab="mats" onclick="switchDashSignalsTab('mats')">HGE/MATS (0)</div>
-                        <div id="miniSigTabCombat" class="mini-exp-tab dash-sig-tab ${window.dashSignalsTab === 'combat' ? 'active-tab' : ''}" data-tab="combat" onclick="switchDashSignalsTab('combat')">COMBAT/AX (0)</div>
-                        <div id="miniSigTabSpecial" class="mini-exp-tab dash-sig-tab ${window.dashSignalsTab === 'special' ? 'active-tab' : ''}" data-tab="special" onclick="switchDashSignalsTab('special')">MISSION/SPEC (0)</div>
+                    <div style="display:flex; gap:4px; margin-bottom:6px; flex-wrap:wrap; flex-shrink:0;">
+                        <div id="miniSigTabAll" class="mini-exp-tab dash-sig-tab ${(window.dashSignalsTab || 'all') === 'all' ? 'active-tab' : ''}" data-tab="all" style="white-space:nowrap;" onclick="switchDashSignalsTab('all')">ALL (0)</div>
+                        <div id="miniSigTabMats" class="mini-exp-tab dash-sig-tab ${window.dashSignalsTab === 'mats' ? 'active-tab' : ''}" data-tab="mats" style="white-space:nowrap;" onclick="switchDashSignalsTab('mats')">HGE/MATS (0)</div>
+                        <div id="miniSigTabCombat" class="mini-exp-tab dash-sig-tab ${window.dashSignalsTab === 'combat' ? 'active-tab' : ''}" data-tab="combat" style="white-space:nowrap;" onclick="switchDashSignalsTab('combat')">COMBAT/AX (0)</div>
+                        <div id="miniSigTabSpecial" class="mini-exp-tab dash-sig-tab ${window.dashSignalsTab === 'special' ? 'active-tab' : ''}" data-tab="special" style="white-space:nowrap;" onclick="switchDashSignalsTab('special')">MISSION/SPEC (0)</div>
                     </div>
                     <div id="miniHgeList" class="mini-list" style="flex:1; min-height:0; overflow-y:auto; padding-right:4px; display:flex; flex-direction:column; gap:5px;">
                         <div style="color:#7789a0; text-align:center; padding:18px 8px; font-style:italic; font-size:11px;">Scan Nav Beacon or use Full Spectrum System Scanner to populate live space signals.</div>
@@ -4204,14 +4602,17 @@ function showView(view, btn) {
                     <div class="panel-resize-handle"></div>
                 </div>
 
-                <!-- EXTRA MINI-WINDOW 13: PLANETARY VARIOMETER / SURFACE FLIGHT -->
+                <!-- EXTRA MINI-WINDOW 13: SURFACE OPS (VERTICAL VSI + BIO-RADAR + SRV/SUIT) -->
                 <div class="hud-panel card layout-panel" id="panelVariometer" style="padding:12px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:7px; flex-shrink:0;">
-                        <h3 class="hud-title layout-drag-handle" style="margin:0;">VARIOMETER</h3>
-                        <span id="varioStatusBadge" class="ed-badge info">ORBIT / STANDBY</span>
+                        <h3 id="varioPanelTitle" class="hud-title layout-drag-handle" style="margin:0;">SURFACE OPS</h3>
+                        <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                            <button id="varioViewToggleBtn" type="button" class="btn btn-outline btn-small" style="display:none; padding:1px 6px; font-size:9.5px; border-color:var(--ed-highlight); color:var(--ed-highlight);" onclick="toggleSurfaceOpsRadarOverride()" title="Switch between Bio-Radar and Flight VSI / Telemetry">VSI</button>
+                            <span id="varioStatusBadge" class="ed-badge info">ORBIT / STANDBY</span>
+                        </div>
                     </div>
                     <div id="varioDynamicBody" style="flex:1; min-height:0; overflow-y:auto; font-family:monospace; padding-right:2px;">
-                        <div style="color:#7789a0; text-align:center; padding:14px 6px; font-style:italic; font-size:11.5px;">Standby — activates automatically on planetary approach.</div>
+                        <div style="color:#7789a0; text-align:center; padding:14px 6px; font-style:italic; font-size:11.5px;">Standby — activates automatically on planetary approach or surface ops.</div>
                     </div>
                     <div style="margin-top:6px; padding-top:6px; border-top:1px dashed rgba(255,255,255,0.09); display:flex; align-items:center; gap:4px; flex-shrink:0; font-family:monospace;">
                         <span style="font-size:9.5px; color:#8fa3bc; white-space:nowrap;">TGT:</span>

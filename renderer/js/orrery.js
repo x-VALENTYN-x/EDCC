@@ -6219,12 +6219,12 @@
         }
 
         // Large, human-readable top-right EXOBIOLOGY DNA helix + signal count pill (uniform with Exobiology & Cartography!)
-        drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen) {
+        drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen, noFootBlock = false) {
             if (!bioCnt || bioCnt <= 0) return;
-            const col = allBioDone ? '#7fd8a4' : (isHighBio ? '#ffd166' : themeGreen);
+            const col = noFootBlock ? '#ff5a5f' : (allBioDone ? '#7fd8a4' : (isHighBio ? '#ffd166' : themeGreen));
             const bx = sx + Math.max(sr * 0.76, 8) + 6;
             const by = sy - Math.max(sr * 0.76, 8) - 6;
-            const countTxt = allBioDone ? '✓' : String(bioCnt);
+            const countTxt = noFootBlock ? `${bioCnt}✕` : (allBioDone ? '✓' : String(bioCnt));
 
             ctx.save();
             ctx.font = 'bold 12px monospace';
@@ -6471,9 +6471,10 @@
 
             const isHighBio = !!(b.scanAdvice && b.scanAdvice.highBio) || (bioCnt > 0 && Number(b.estBioValue || 0) >= 10000000);
             const allBioDone = !!(b.bioProgress && b.bioProgress.total > 0 && b.bioProgress.complete);
+            const noFootMap = !node.isStar && !!b.landable && (b.disembarkBlocked !== undefined ? !!b.disembarkBlocked : Number(b.gravityG || 0) >= 2.7);
             const showBioNow = this.overlays.bio && bioCnt > 0 && sr >= 3.5;
             if (showBioNow) {
-                this.drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen);
+                this.drawBodyBioBadge(ctx, sx, sy, sr, bioCnt, isHighBio, allBioDone, themeGreen, noFootMap);
             }
             let showScanNow = false;
             if (this.overlays.scan && !node.isStar && sr >= 6) {
@@ -7714,9 +7715,10 @@
 
             const isHighBio3d = !!(b.scanAdvice && b.scanAdvice.highBio) || (bioCnt > 0 && Number(b.estBioValue || 0) >= 10000000);
             const allBioDone3d = !!(b.bioProgress && b.bioProgress.total > 0 && b.bioProgress.complete);
+            const noFoot3d = !node.isStar && !!b.landable && (b.disembarkBlocked !== undefined ? !!b.disembarkBlocked : Number(b.gravityG || 0) >= 2.7);
             const showBio3d = this.overlays.bio && bioCnt > 0 && (screenR >= 2.2 || isSel || isHov);
             if (showBio3d) {
-                this.drawBodyBioBadge(ctx, p.sx, p.sy, screenR, bioCnt, isHighBio3d, allBioDone3d, themeGreen);
+                this.drawBodyBioBadge(ctx, p.sx, p.sy, screenR, bioCnt, isHighBio3d, allBioDone3d, themeGreen, noFoot3d);
             }
             let showScan3d = false;
             if (this.overlays.scan && !node.isStar && (screenR >= 4.5 || isSel || isHov)) {
