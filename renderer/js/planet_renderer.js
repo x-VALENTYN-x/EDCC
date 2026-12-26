@@ -32,8 +32,8 @@
         L:    { core: '#ff5690', mid: '#d81a5e', glow: '#7c0a38', brownDwarf: 'L' },
         T:    { core: '#e04a98', mid: '#8f1f6a', glow: '#430c3a', brownDwarf: 'T' },
         Y:    { core: '#9244b0', mid: '#521b75', glow: '#240a3b', brownDwarf: 'Y' },
-        N:    { core: '#f5ffff', mid: '#8eeeff', glow: '#14c8ff', pulsar: 'neutron' },
-        D:    { core: '#ffffff', mid: '#ddf5ff', glow: '#78caff', pulsar: 'wd' },
+        N:    { core: '#ffffff', mid: '#a8ecff', glow: '#2894ff', pulsar: 'neutron' },
+        D:    { core: '#ffffff', mid: '#e2f4ff', glow: '#78b8ff', pulsar: 'wd' },
         H:    { core: '#080b12', mid: '#121826', glow: '#ff944d', blackHole: true },
         W:    { core: '#f6f2ff', mid: '#c6b8ff', glow: '#846bff' },
         C:    { core: '#ffdaab', mid: '#ff8a38', glow: '#cc4400' },
@@ -1680,6 +1680,214 @@
         return true;
     }
 
+    function drawPulsarRemnant3D(ctx, node, pal, sx, sy, sr, spinClockSec, showSpin) {
+        const isNeutron = pal.pulsar === 'neutron';
+        const tAnim = showSpin ? spinClockSec : 1.6;
+        const seedVal = hashStr32(String(node.key || node.body?.name || 'pulsar'));
+        const seedPhase = (seedVal % 6283) / 1000;
+        const tiltSign = (seedVal & 1) ? 1 : -1;
+        const baseTilt = isNeutron ? (0.11 + ((seedVal % 45) / 1000)) * tiltSign : (0.09 * tiltSign);
+        const sway = showSpin
+            ? Math.sin(tAnim * (isNeutron ? 1.8 : 0.7) + seedPhase) * (isNeutron ? 0.015 : 0.008)
+            : 0;
+        const jetAngle = baseTilt + sway;
+        const pulse = showSpin ? (0.97 + 0.03 * Math.sin(tAnim * (isNeutron ? 4.8 : 1.9) + seedPhase)) : 1.0;
+
+        const jetLen = sr * (isNeutron ? 3.25 : 2.75);
+        const maxConeW = sr * (isNeutron ? 0.88 : 0.78);
+        const neckBase = Math.max(0.9, sr * 0.065);
+
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.globalCompositeOperation = 'lighter';
+
+        // 1. Diepe saffier-indigo ruimtegloed (exact Optie A)
+        const deepR = sr * (isNeutron ? 3.15 : 2.95);
+        const deepG = ctx.createRadialGradient(0, 0, sr * 0.08, 0, 0, deepR);
+        if (isNeutron) {
+            deepG.addColorStop(0, 'rgba(135, 178, 255, 0.42)');
+            deepG.addColorStop(0.28, 'rgba(56, 98, 235, 0.24)');
+            deepG.addColorStop(0.62, 'rgba(28, 52, 168, 0.09)');
+            deepG.addColorStop(1, 'rgba(12, 24, 95, 0)');
+        } else {
+            deepG.addColorStop(0, 'rgba(175, 212, 255, 0.44)');
+            deepG.addColorStop(0.30, 'rgba(84, 134, 245, 0.22)');
+            deepG.addColorStop(0.64, 'rgba(42, 68, 178, 0.08)');
+            deepG.addColorStop(1, 'rgba(18, 32, 105, 0)');
+        }
+        ctx.fillStyle = deepG;
+        ctx.beginPath();
+        ctx.arc(0, 0, deepR, 0, TWO_PI);
+        ctx.fill();
+
+        // 2. Bipolaire volumetrische twin cones (5 gestapelde saffier-lagen + gloeiende vlecht)
+        ctx.save();
+        ctx.rotate(jetAngle);
+        const coneSpecs = [
+            { wMul: 1.00, lMul: 1.00, a0: 0.22, a1: 0.11, col: isNeutron ? [92, 128, 255] : [115, 152, 255] },
+            { wMul: 0.78, lMul: 0.96, a0: 0.26, a1: 0.13, col: isNeutron ? [108, 148, 255] : [132, 174, 255] },
+            { wMul: 0.56, lMul: 0.90, a0: 0.34, a1: 0.16, col: isNeutron ? [136, 178, 255] : [164, 202, 255] },
+            { wMul: 0.36, lMul: 0.80, a0: 0.46, a1: 0.18, col: isNeutron ? [184, 214, 255] : [206, 228, 255] },
+            { wMul: 0.18, lMul: 0.64, a0: 0.72, a1: 0.24, col: [242, 248, 255] }
+        ];
+
+        for (const dir of [-1, 1]) {
+            const y0 = dir * sr * 0.06;
+
+            // 2a. Zachte gestapelde kegels
+            for (let ci = 0; ci < coneSpecs.length; ci++) {
+                const sp = coneSpecs[ci];
+                const yEnd = dir * jetLen * sp.lMul;
+                const wEnd = maxConeW * sp.wMul;
+                const nW = neckBase * (0.55 + sp.wMul * 0.75);
+                const [cr, cg, cb] = sp.col;
+                const cgGrad = ctx.createLinearGradient(0, y0, 0, yEnd);
+                cgGrad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${sp.a0})`);
+                cgGrad.addColorStop(0.42, `rgba(${cr}, ${cg}, ${cb}, ${sp.a1})`);
+                cgGrad.addColorStop(0.82, `rgba(${cr}, ${cg}, ${cb}, ${(sp.a1 * 0.28).toFixed(3)})`);
+                cgGrad.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+                ctx.fillStyle = cgGrad;
+                ctx.beginPath();
+                ctx.moveTo(-nW, y0);
+                ctx.quadraticCurveTo(-wEnd * 0.44, dir * jetLen * sp.lMul * 0.46, -wEnd, yEnd);
+                ctx.lineTo(wEnd, yEnd);
+                ctx.quadraticCurveTo(wEnd * 0.44, dir * jetLen * sp.lMul * 0.46, nW, y0);
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            // 2b. Gevlochten wit-lavendel plasma-strengen (2 passes: brede gloed + scherpe witte kern)
+            if (sr >= 6) {
+                const steps = 42;
+                const ribbonEnd = dir * jetLen * 0.94;
+                const freq = isNeutron ? 1.48 : 1.05;
+                const flowSpeed = isNeutron ? 3.8 : 1.55;
+                const ribbons = [
+                    { phase: 0.0, amp: 0.44, wGlow: 0.145, wCore: 0.044, alpha: 1.0 },
+                    { phase: 2.1, amp: 0.36, wGlow: 0.125, wCore: 0.038, alpha: 0.88 },
+                    { phase: 4.2, amp: 0.26, wGlow: 0.105, wCore: 0.032, alpha: 0.78 }
+                ];
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+
+                for (let ri = 0; ri < ribbons.length; ri++) {
+                    const rb = ribbons[ri];
+                    const ph = rb.phase + seedPhase + (dir < 0 ? 1.1 : 0);
+                    const pts = [];
+                    for (let s = 0; s <= steps; s++) {
+                        const u = s / steps;
+                        const yy = y0 + (ribbonEnd - y0) * u;
+                        const taper = Math.pow(u, 0.78) * (1 - 0.14 * u * u);
+                        const env = (neckBase * 0.35 + maxConeW * rb.amp * taper);
+                        const xx = Math.sin(u * TWO_PI * freq - tAnim * flowSpeed + ph) * env;
+                        pts.push([xx, yy]);
+                    }
+
+                    const buildPath = () => {
+                        ctx.beginPath();
+                        ctx.moveTo(pts[0][0], pts[0][1]);
+                        for (let s = 1; s < pts.length; s++) ctx.lineTo(pts[s][0], pts[s][1]);
+                    };
+
+                    // Pass 1: Zachte periwinkle/saffier gloed om de streng
+                    const gStroke = ctx.createLinearGradient(0, y0, 0, ribbonEnd);
+                    gStroke.addColorStop(0, 'rgba(205, 228, 255, 0.72)');
+                    gStroke.addColorStop(0.28, `rgba(128, 168, 255, ${(0.44 * rb.alpha).toFixed(3)})`);
+                    gStroke.addColorStop(0.72, `rgba(98, 132, 255, ${(0.18 * rb.alpha).toFixed(3)})`);
+                    gStroke.addColorStop(1, 'rgba(65, 100, 240, 0)');
+                    buildPath();
+                    ctx.strokeStyle = gStroke;
+                    ctx.lineWidth = Math.max(1.5, sr * rb.wGlow);
+                    ctx.stroke();
+
+                    // Pass 2: Strakke withete kern-filament
+                    const cStroke = ctx.createLinearGradient(0, y0, 0, ribbonEnd);
+                    cStroke.addColorStop(0, `rgba(255, 255, 255, ${(0.95 * rb.alpha).toFixed(3)})`);
+                    cStroke.addColorStop(0.32, `rgba(232, 244, 255, ${(0.76 * rb.alpha).toFixed(3)})`);
+                    cStroke.addColorStop(0.72, `rgba(175, 206, 255, ${(0.28 * rb.alpha).toFixed(3)})`);
+                    cStroke.addColorStop(1, 'rgba(130, 175, 255, 0)');
+                    buildPath();
+                    ctx.strokeStyle = cStroke;
+                    ctx.lineWidth = Math.max(0.75, sr * rb.wCore);
+                    ctx.stroke();
+                }
+            }
+        }
+        ctx.restore();
+
+        // 3. Brede, vloeiende anamorfische horizontale lens-flare (3 lagen, exact Optie A)
+        const flareLen = sr * (isNeutron ? 2.15 : 2.45) * pulse;
+
+        // 3a. Brede saffier-waas
+        const fWash = ctx.createLinearGradient(-flareLen, 0, flareLen, 0);
+        fWash.addColorStop(0, 'rgba(55, 98, 230, 0)');
+        fWash.addColorStop(0.22, 'rgba(72, 122, 245, 0.26)');
+        fWash.addColorStop(0.45, 'rgba(155, 205, 255, 0.56)');
+        fWash.addColorStop(0.5, 'rgba(235, 248, 255, 0.78)');
+        fWash.addColorStop(0.55, 'rgba(155, 205, 255, 0.56)');
+        fWash.addColorStop(0.78, 'rgba(72, 122, 245, 0.26)');
+        fWash.addColorStop(1, 'rgba(55, 98, 230, 0)');
+        ctx.fillStyle = fWash;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, flareLen, Math.max(1.8, sr * (isNeutron ? 0.22 : 0.25)), 0, 0, TWO_PI);
+        ctx.fill();
+
+        // 3b. Heldere ijsblauwe middenstreep
+        const midLen = flareLen * 0.82;
+        const fMid = ctx.createLinearGradient(-midLen, 0, midLen, 0);
+        fMid.addColorStop(0, 'rgba(120, 180, 255, 0)');
+        fMid.addColorStop(0.24, 'rgba(155, 212, 255, 0.48)');
+        fMid.addColorStop(0.46, 'rgba(235, 248, 255, 0.88)');
+        fMid.addColorStop(0.5, 'rgba(255, 255, 255, 1.0)');
+        fMid.addColorStop(0.54, 'rgba(235, 248, 255, 0.88)');
+        fMid.addColorStop(0.76, 'rgba(155, 212, 255, 0.48)');
+        fMid.addColorStop(1, 'rgba(120, 180, 255, 0)');
+        ctx.fillStyle = fMid;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, midLen, Math.max(1.1, sr * (isNeutron ? 0.105 : 0.125)), 0, 0, TWO_PI);
+        ctx.fill();
+
+        // 3c. Haarscherpe witte kernlijn
+        const coreFlareLen = flareLen * 0.56;
+        const fCore = ctx.createLinearGradient(-coreFlareLen, 0, coreFlareLen, 0);
+        fCore.addColorStop(0, 'rgba(255, 255, 255, 0)');
+        fCore.addColorStop(0.32, 'rgba(235, 248, 255, 0.72)');
+        fCore.addColorStop(0.5, 'rgba(255, 255, 255, 1.0)');
+        fCore.addColorStop(0.68, 'rgba(235, 248, 255, 0.72)');
+        fCore.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = fCore;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, coreFlareLen, Math.max(0.65, sr * 0.042), 0, 0, TWO_PI);
+        ctx.fill();
+
+        // 4. Naadloze verblindend witte kern-bloom (GEEN harde cirkelrand, GEEN sprieten)
+        const midBloomR = sr * (isNeutron ? 1.18 : 1.28) * pulse;
+        const midBloom = ctx.createRadialGradient(0, 0, 0, 0, 0, midBloomR);
+        midBloom.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+        midBloom.addColorStop(0.28, 'rgba(248, 252, 255, 0.96)');
+        midBloom.addColorStop(0.52, isNeutron ? 'rgba(155, 212, 255, 0.62)' : 'rgba(182, 224, 255, 0.66)');
+        midBloom.addColorStop(0.76, 'rgba(72, 134, 255, 0.22)');
+        midBloom.addColorStop(1, 'rgba(36, 76, 220, 0)');
+        ctx.fillStyle = midBloom;
+        ctx.beginPath();
+        ctx.arc(0, 0, midBloomR, 0, TWO_PI);
+        ctx.fill();
+
+        const hotCoreR = sr * (isNeutron ? 0.56 : 0.64) * pulse;
+        const hotCore = ctx.createRadialGradient(0, 0, 0, 0, 0, hotCoreR);
+        hotCore.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+        hotCore.addColorStop(0.55, 'rgba(255, 255, 255, 0.96)');
+        hotCore.addColorStop(0.84, 'rgba(215, 238, 255, 0.42)');
+        hotCore.addColorStop(1, 'rgba(155, 205, 255, 0)');
+        ctx.fillStyle = hotCore;
+        ctx.beginPath();
+        ctx.arc(0, 0, hotCoreR, 0, TWO_PI);
+        ctx.fill();
+
+        ctx.restore();
+        return true;
+    }
+
     function drawStar3D(ctx, node, sx, sy, sr, spinClockSec, showSpin, preferHd = false) {
         const pal = getStarVisualPalette(node.body?.starType) || node.palette || STAR_PALETTES.G;
         if (sr < 3) return false;
@@ -1704,7 +1912,11 @@
             return true;
         }
 
-        const glowR = sr * (pal.pulsar ? 2.6 : (pal.brownDwarf ? 1.48 : 1.88));
+        if (pal.pulsar) {
+            return drawPulsarRemnant3D(ctx, node, pal, sx, sy, sr, spinClockSec, showSpin);
+        }
+
+        const glowR = sr * (pal.brownDwarf ? 1.48 : 1.88);
         const grad = ctx.createRadialGradient(sx, sy, sr * 0.38, sx, sy, glowR);
         grad.addColorStop(0, pal.core || '#ffffff');
         grad.addColorStop(0.45, pal.mid || '#ffe07d');
@@ -1715,108 +1927,6 @@
         ctx.arc(sx, sy, glowR, 0, TWO_PI);
         ctx.fill();
 
-        if (pal.pulsar) {
-            const isNeutron = pal.pulsar === 'neutron';
-            const tAnim = showSpin ? spinClockSec : 1.2;
-            const seedVal = hashStr32(String(node.key || node.body?.name || 'pulsar')) % 1000;
-            const baseTilt = isNeutron ? -0.34 : -0.26;
-            const wobble = showSpin ? Math.sin(tAnim * (isNeutron ? 7.5 : 2.1) + seedVal) * (isNeutron ? 0.085 : 0.03) : 0;
-            const jetAngle = baseTilt + wobble;
-            const jetLen = sr * (isNeutron ? 3.55 : 2.95);
-            const coneHalfW = sr * (isNeutron ? 0.95 : 0.72);
-            const neckHalfW = Math.max(1.0, sr * 0.14);
-
-            ctx.save();
-            ctx.translate(sx, sy);
-
-            // White Dwarf signature horizontal anamorphic lens flare (classic Elite Dangerous cockpit glare)
-            if (!isNeutron) {
-                const flareLen = sr * 4.4;
-                const fGrad = ctx.createLinearGradient(-flareLen, 0, flareLen, 0);
-                fGrad.addColorStop(0, 'rgba(120, 200, 255, 0)');
-                fGrad.addColorStop(0.28, 'rgba(155, 220, 255, 0.34)');
-                fGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.92)');
-                fGrad.addColorStop(0.72, 'rgba(155, 220, 255, 0.34)');
-                fGrad.addColorStop(1, 'rgba(120, 200, 255, 0)');
-                ctx.fillStyle = fGrad;
-                ctx.beginPath();
-                ctx.ellipse(0, 0, flareLen, Math.max(1.2, sr * 0.16), 0, 0, TWO_PI);
-                ctx.fill();
-
-                // Secondary subtle violet-cyan cross glint
-                ctx.fillStyle = 'rgba(180, 232, 255, 0.32)';
-                ctx.beginPath();
-                ctx.ellipse(0, 0, flareLen * 0.42, Math.max(0.9, sr * 0.09), Math.PI * 0.5, 0, TWO_PI);
-                ctx.fill();
-            }
-
-            // Bipolar relativistic plasma jet cones (north + south magnetic poles)
-            ctx.rotate(jetAngle);
-            for (const dir of [-1, 1]) {
-                const yStart = dir * sr * 0.65;
-                const yEnd = dir * jetLen;
-
-                // 1. Outer translucent flaring relativistic plasma cone
-                const outerG = ctx.createLinearGradient(0, yStart, 0, yEnd);
-                if (isNeutron) {
-                    outerG.addColorStop(0, 'rgba(220, 250, 255, 0.85)');
-                    outerG.addColorStop(0.32, 'rgba(40, 215, 255, 0.48)');
-                    outerG.addColorStop(0.70, 'rgba(115, 130, 255, 0.24)');
-                    outerG.addColorStop(1, 'rgba(80, 120, 255, 0)');
-                } else {
-                    outerG.addColorStop(0, 'rgba(240, 250, 255, 0.78)');
-                    outerG.addColorStop(0.36, 'rgba(145, 218, 255, 0.38)');
-                    outerG.addColorStop(0.75, 'rgba(170, 160, 255, 0.16)');
-                    outerG.addColorStop(1, 'rgba(130, 180, 255, 0)');
-                }
-                ctx.fillStyle = outerG;
-                ctx.beginPath();
-                ctx.moveTo(-neckHalfW, yStart);
-                ctx.lineTo(-coneHalfW, yEnd);
-                ctx.quadraticCurveTo(0, yEnd + dir * sr * 0.25, coneHalfW, yEnd);
-                ctx.lineTo(neckHalfW, yStart);
-                ctx.closePath();
-                ctx.fill();
-
-                // 2. Inner incandescent white-cyan beam core
-                const coreG = ctx.createLinearGradient(0, yStart, 0, yEnd * 0.84);
-                coreG.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
-                coreG.addColorStop(0.45, isNeutron ? 'rgba(95, 238, 255, 0.68)' : 'rgba(195, 238, 255, 0.56)');
-                coreG.addColorStop(1, 'rgba(0, 210, 255, 0)');
-                ctx.fillStyle = coreG;
-                ctx.beginPath();
-                ctx.moveTo(-neckHalfW * 0.55, yStart);
-                ctx.lineTo(-coneHalfW * 0.32, yEnd * 0.84);
-                ctx.lineTo(coneHalfW * 0.32, yEnd * 0.84);
-                ctx.lineTo(neckHalfW * 0.55, yStart);
-                ctx.closePath();
-                ctx.fill();
-
-                // 3. Animated twisting helical plasma filaments inside the jet cone
-                if (sr >= 6) {
-                    const steps = 16;
-                    const freq = isNeutron ? 3.2 : 2.1;
-                    const phaseSpeed = isNeutron ? 11.0 : 3.6;
-                    for (let f = 0; f < 2; f++) {
-                        ctx.beginPath();
-                        for (let s = 0; s <= steps; s++) {
-                            const u = s / steps;
-                            const yy = yStart + (yEnd - yStart) * u;
-                            const env = (neckHalfW * 0.5 + (coneHalfW * 0.72 - neckHalfW * 0.5) * u);
-                            const xx = Math.sin(u * TWO_PI * freq - tAnim * phaseSpeed + f * Math.PI + seedVal) * env;
-                            if (s === 0) ctx.moveTo(xx, yy);
-                            else ctx.lineTo(xx, yy);
-                        }
-                        ctx.strokeStyle = f === 0
-                            ? (isNeutron ? 'rgba(175, 248, 255, 0.72)' : 'rgba(220, 246, 255, 0.55)')
-                            : (isNeutron ? 'rgba(145, 165, 255, 0.50)' : 'rgba(165, 200, 255, 0.36)');
-                        ctx.lineWidth = Math.max(0.85, sr * 0.055);
-                        ctx.stroke();
-                    }
-                }
-            }
-            ctx.restore();
-        }
 
         const targetMap = bodyCache;
         const cacheKey = `SHD|${node.key}|${node.body?.starType || ''}`;
@@ -2353,7 +2463,7 @@
     }
 
     window.EDPlanetRenderer = {
-        version: '4.6',
+        version: '4.7',
         beginFrame,
         drawPlanet3D,
         drawStar3D,
