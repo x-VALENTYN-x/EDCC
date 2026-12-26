@@ -104,7 +104,7 @@ let activeServerHost = DEFAULT_HOST;
 let activeServerPort = DEFAULT_PORT;
 let runtimeHooks = {
   isElectron: false,
-  appVersion: '0.9.0-alpha.1',
+  appVersion: '0.9.0-alpha.2',
   onShutdown: null,
   onToggleFullscreen: null,
   onSaveWindowPrefs: null,
@@ -505,7 +505,7 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
     res.end(JSON.stringify({
       ok: true,
       isElectron: !!runtimeHooks.isElectron,
-      version: runtimeHooks.appVersion || '0.9.0-alpha.1',
+      version: runtimeHooks.appVersion || '0.9.0-alpha.2',
       host: activeServerHost,
       port: activeServerPort,
       userDataDir: USERDATA_DIR,
@@ -520,7 +520,7 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
   // CC-14: First-Run Setup Wizard APIs
   if (cleanUrl === '/api/setup/status' && req.method === 'GET') {
     try {
-      const info = getSetupStatus({ isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-alpha.1' });
+      const info = getSetupStatus({ isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-alpha.2' });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(info));
     } catch (err) {
@@ -578,7 +578,7 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
       }
       try {
         const result = completeSetup(payload || {}, {
-          runtimeInfo: { isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-alpha.1' },
+          runtimeInfo: { isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-alpha.2' },
           invalidateJournalCache,
           syncAllHistoricalJournals,
           syncAllFleetJournals
@@ -994,7 +994,7 @@ function startServer(options = {}) {
 
   runtimeHooks = {
     isElectron: !!options.isElectron,
-    appVersion: options.appVersion || '0.9.0-alpha.1',
+    appVersion: options.appVersion || '0.9.0-alpha.2',
     onShutdown: typeof options.onShutdown === 'function' ? options.onShutdown : null,
     onToggleFullscreen: typeof options.onToggleFullscreen === 'function' ? options.onToggleFullscreen : null,
     onSaveWindowPrefs: typeof options.onSaveWindowPrefs === 'function' ? options.onSaveWindowPrefs : null,
