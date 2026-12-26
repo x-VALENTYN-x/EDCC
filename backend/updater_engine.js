@@ -74,7 +74,7 @@ function getUpdaterConfig() {
   const cfg = loadAppConfig();
   const savedRepo = sanitizeRepoSlug(cfg.updateRepo);
   const pkgRepo = getDefaultRepoFromPackage();
-  const repo = savedRepo || pkgRepo || '';
+  const repo = savedRepo || pkgRepo || 'x-VALENTYN-x/EDCC';
   return {
     repo,
     autoCheck: cfg.updateAutoCheck !== false,
@@ -485,7 +485,7 @@ function scheduleBackgroundChecks() {
 
   initialTimer = setTimeout(() => {
     checkForUpdates(false).catch(() => {});
-  }, 6000);
+  }, 1500);
   if (initialTimer.unref) initialTimer.unref();
 
   periodicTimer = setInterval(() => {
