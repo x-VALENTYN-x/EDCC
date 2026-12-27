@@ -75,7 +75,7 @@ const ANTI_SNIPE_SCAN_EVENTS = new Set([
   'SAASignalsFound', 'SAAScanComplete', 'ScanBaryCentre', 'CodexEntry', 'ScanOrganic'
 ]);
 
-let appVersionStr = '0.9.0-beta.1';
+let appVersionStr = '0.9.0-beta.2';
 let serviceStartedAtMs = Date.now();
 let workerTimer = null;
 let initialized = false;

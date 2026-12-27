@@ -1,7 +1,7 @@
 {
   "name": "ed-command-center",
   "productName": "ED Command Center",
-  "version": "0.9.0-beta.1",
+  "version": "0.9.0-beta.2",
   "description": "Elite Dangerous Command Center — Live Cockpit Telemetry, 2D/3D System Map, Exobiology, Fleet, Spansh Galaxy Plotter & COVAS 5.1",
   "main": "main.js",
   "author": "Commander",

@@ -121,7 +121,7 @@ let activeServerHost = DEFAULT_HOST;
 let activeServerPort = DEFAULT_PORT;
 let runtimeHooks = {
   isElectron: false,
-  appVersion: '0.9.0-beta.1',
+  appVersion: '0.9.0-beta.2',
   onShutdown: null,
   onToggleFullscreen: null,
   onSaveWindowPrefs: null,
@@ -246,7 +246,7 @@ function buildServerDebugReport() {
     ok: true,
     generatedAt: new Date().toISOString(),
     app: {
-      version: runtimeHooks.appVersion || '0.9.0-beta.1',
+      version: runtimeHooks.appVersion || '0.9.0-beta.2',
       mode: runtimeHooks.isElectron ? 'Electron Desktop App' : 'Standalone Node Server',
       platform: process.platform,
       arch: process.arch,
@@ -746,7 +746,7 @@ function handleHttpRequest(req, res) {
     res.end(JSON.stringify({
       ok: true,
       isElectron: !!runtimeHooks.isElectron,
-      version: runtimeHooks.appVersion || '0.9.0-beta.1',
+      version: runtimeHooks.appVersion || '0.9.0-beta.2',
       host: activeServerHost,
       port: activeServerPort,
       userDataDir: USERDATA_DIR,
@@ -774,7 +774,7 @@ function handleHttpRequest(req, res) {
   // CC-14: First-Run Setup Wizard APIs
   if (cleanUrl === '/api/setup/status' && req.method === 'GET') {
     try {
-      const info = getSetupStatus({ isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-beta.1' });
+      const info = getSetupStatus({ isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-beta.2' });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(info));
     } catch (err) {
@@ -832,7 +832,7 @@ function handleHttpRequest(req, res) {
       }
       try {
         const result = completeSetup(payload || {}, {
-          runtimeInfo: { isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-beta.1' },
+          runtimeInfo: { isElectron: !!runtimeHooks.isElectron, version: runtimeHooks.appVersion || '0.9.0-beta.2' },
           invalidateJournalCache,
           syncAllHistoricalJournals,
           syncAllFleetJournals
@@ -1250,7 +1250,7 @@ function startServer(options = {}) {
 
   runtimeHooks = {
     isElectron: !!options.isElectron,
-    appVersion: options.appVersion || '0.9.0-beta.1',
+    appVersion: options.appVersion || '0.9.0-beta.2',
     onShutdown: typeof options.onShutdown === 'function' ? options.onShutdown : null,
     onToggleFullscreen: typeof options.onToggleFullscreen === 'function' ? options.onToggleFullscreen : null,
     onSaveWindowPrefs: typeof options.onSaveWindowPrefs === 'function' ? options.onSaveWindowPrefs : null,
