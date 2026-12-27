@@ -68,6 +68,8 @@
 
   let cloudSpeaking = false;
   let currentAudio = null;
+  let currentBlobUrl = null;
+  let activeAbort = null;
   let activeJobId = 0;
   let activeUtterance = null;
 
@@ -102,13 +104,25 @@
     return out;
   }
 
+  function revokeCurrentBlob() {
+    if (currentBlobUrl) {
+      try { URL.revokeObjectURL(currentBlobUrl); } catch (e) {}
+      currentBlobUrl = null;
+    }
+  }
+
   function stopCloud(fireCancel) {
     activeJobId++;
     const prev = activeUtterance;
     activeUtterance = null;
     cloudSpeaking = false;
+    if (activeAbort) {
+      try { activeAbort.abort(); } catch (e) {}
+      activeAbort = null;
+    }
     if (currentAudio) {
       try {
+        currentAudio.onplay = null;
         currentAudio.onended = null;
         currentAudio.onerror = null;
         currentAudio.pause();
@@ -116,6 +130,7 @@
       } catch (e) {}
       currentAudio = null;
     }
+    revokeCurrentBlob();
     if (fireCancel && prev) {
       try { prev.dispatchEvent(new Event('error')); } catch (e) {}
     }
@@ -133,6 +148,41 @@
     stopCloud(true);
     return origCancel();
   };
+
+  function pickEnglishNativeVoice() {
+    const nativeVoices = origGetVoices() || [];
+    const enGb = nativeVoices.find(nv => /^en-GB/i.test(String(nv.lang || '')) && !nv._isCloudVoice);
+    if (enGb) return enGb;
+    const enAny = nativeVoices.find(nv => /^en\b/i.test(String(nv.lang || '')) && !nv._isCloudVoice);
+    return enAny || null;
+  }
+
+  async function fetchChunkBlobWithRetry(url, jobId, attempts = 2) {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      if (jobId !== activeJobId) return null;
+      const ctrl = new AbortController();
+      activeAbort = ctrl;
+      const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 12000);
+      try {
+        const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+        clearTimeout(timer);
+        if (activeAbort === ctrl) activeAbort = null;
+        if (jobId !== activeJobId) return null;
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const blob = await res.blob();
+        if (!blob || blob.size < 256) throw new Error("Empty audio");
+        return blob;
+      } catch (err) {
+        clearTimeout(timer);
+        if (activeAbort === ctrl) activeAbort = null;
+        if (jobId !== activeJobId) return null;
+        if (attempt < attempts) {
+          await new Promise(r => setTimeout(r, 350));
+        }
+      }
+    }
+    return null;
+  }
 
   synth.speak = function (utter) {
     const v = utter && utter.voice;
@@ -156,30 +206,59 @@
     cloudSpeaking = true;
     let started = false;
 
-    const fallbackToWindows = () => {
+    const fallbackToWindows = (fromIdx) => {
       if (jobId !== activeJobId) return;
       stopCloud(false);
+      const remaining = chunks.slice(Math.max(0, fromIdx || 0)).join(" ").trim();
+      if (!remaining) {
+        try { utter.dispatchEvent(new Event('end')); } catch (_) {}
+        return;
+      }
       try {
-        customVoiceMap.delete(utter);
-        origSpeak(utter);
+        const fb = new SpeechSynthesisUtterance(remaining);
+        const enVoice = pickEnglishNativeVoice();
+        if (enVoice) {
+          fb.voice = enVoice;
+          fb.lang = enVoice.lang;
+        } else {
+          fb.lang = 'en-GB';
+        }
+        fb.volume = typeof utter.volume === 'number' ? utter.volume : 1;
+        fb.rate = typeof utter.rate === 'number' && utter.rate > 0 ? utter.rate : 1;
+        fb.onstart = () => { if (!started) { started = true; try { utter.dispatchEvent(new Event('start')); } catch (_) {} } };
+        fb.onend = () => { try { utter.dispatchEvent(new Event('end')); } catch (_) {} };
+        fb.onerror = () => { try { utter.dispatchEvent(new Event('end')); } catch (_) {} };
+        origSpeak(fb);
       } catch (e) {
         try { utter.dispatchEvent(new Event('end')); } catch (_) {}
       }
     };
 
-    const playNext = (idx) => {
+    const playNext = async (idx) => {
       if (jobId !== activeJobId) return;
       if (idx >= chunks.length) {
         cloudSpeaking = false;
         activeUtterance = null;
         currentAudio = null;
+        revokeCurrentBlob();
         try { utter.dispatchEvent(new Event('end')); } catch (e) {}
         return;
       }
       const url = v._engine === 'edge'
         ? '/api/tts?engine=edge&voice=' + encodeURIComponent(v._edgeVoice) + '&q=' + encodeURIComponent(chunks[idx])
         : '/api/tts?engine=google&tl=' + encodeURIComponent(v._ttsLang || 'en-GB') + '&q=' + encodeURIComponent(chunks[idx]);
-      const audio = new Audio(url);
+
+      const blob = await fetchChunkBlobWithRetry(url, jobId, 2);
+      if (jobId !== activeJobId) return;
+      if (!blob) {
+        fallbackToWindows(idx);
+        return;
+      }
+
+      revokeCurrentBlob();
+      const blobUrl = URL.createObjectURL(blob);
+      currentBlobUrl = blobUrl;
+      const audio = new Audio(blobUrl);
       currentAudio = audio;
       audio.volume = Math.max(0, Math.min(1, typeof utter.volume === 'number' ? utter.volume : 1));
       audio.playbackRate = Math.max(0.5, Math.min(2.0, typeof utter.rate === 'number' && utter.rate > 0 ? utter.rate : 1));
@@ -190,9 +269,13 @@
           try { utter.dispatchEvent(new Event('start')); } catch (e) {}
         }
       };
-      audio.onended = () => playNext(idx + 1);
-      audio.onerror = () => fallbackToWindows();
-      audio.play().catch(() => fallbackToWindows());
+      audio.onended = () => {
+        if (jobId !== activeJobId) return;
+        revokeCurrentBlob();
+        playNext(idx + 1);
+      };
+      audio.onerror = () => fallbackToWindows(idx);
+      audio.play().catch(() => fallbackToWindows(idx));
     };
 
     playNext(0);
