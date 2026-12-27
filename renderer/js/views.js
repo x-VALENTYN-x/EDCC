@@ -4136,6 +4136,50 @@ if (!window._edDashMissionTimerStarted) {
 }
 
 // --- LIVE DATA UPDATER FOR DASHBOARD MINI-WINDOWS ---
+function updateHudLegalStatus(payload) {
+    const el = document.getElementById('hudLegal');
+    if (!el) return;
+
+    const st = (payload && payload.status) || {};
+    const j = (payload && payload.journal) || (typeof cachedJournalState !== 'undefined' ? cachedJournalState : {});
+    const exp = (payload && payload.explorer) || (typeof window.latestExplorerData !== 'undefined' ? window.latestExplorerData : null);
+
+    const legalRaw = String((j && j.legalStatus) || (st && st.LegalState) || el.dataset.baseLegal || el.textContent || 'CLEAN').trim().toUpperCase();
+    const isWantedOrHostile = /WANTED|HOSTILE|WARRANT|FINE|OFFENCE|ILLEGAL/.test(legalRaw);
+    if (isWantedOrHostile) {
+        el.dataset.baseLegal = legalRaw;
+        el.textContent = legalRaw;
+        el.style.color = 'var(--ed-red)';
+        return;
+    }
+
+    const eco = String((exp && exp.systemEconomy) || '').trim().toLowerCase();
+    const isPopulated = !!(exp && (exp.isPopulated || (eco && !/^(none|---|unknown(\s+economy)?|\$economy_(none|undefined);?)$/i.test(eco))));
+    const bodies = Array.isArray(exp && exp.bodies) ? exp.bodies : [];
+    const scanned = bodies.filter(b => b && (b.wasDiscovered === true || b.wasDiscovered === false));
+    const allScannedUndisc = !isPopulated && scanned.length > 0 && scanned.every(b =>
+        b.wasDiscovered === false &&
+        (b.bodyType === 'Star' || b.wasMapped !== true) &&
+        (!b.wasFootfalled || !!b.footfalledByCmdr)
+    );
+
+    const isUndiscovered = !isPopulated && !!(
+        (exp && (exp.systemUnregistered || exp.isUnregistered || exp.undiscovered)) ||
+        allScannedUndisc
+    );
+
+    if (isUndiscovered) {
+        el.textContent = 'UNDISCOVERED';
+        el.style.color = 'var(--ed-orange)';
+        el.title = 'System is undiscovered / first discovery bonus eligible';
+    } else {
+        el.textContent = legalRaw || 'CLEAN';
+        el.style.color = 'var(--ed-highlight)';
+        el.title = 'Jurisdiction legal status';
+    }
+}
+window.updateHudLegalStatus = updateHudLegalStatus;
+
 function updateDashboardMiniWidgets(payload) {
     if (!payload || !document.getElementById('liveDashboardGrid')) return;
     const exp = payload.explorer || (typeof window.latestExplorerData !== 'undefined' ? window.latestExplorerData : null);
@@ -4143,6 +4187,7 @@ function updateDashboardMiniWidgets(payload) {
     const totals = (exp && exp.totals) || {};
 
     if (typeof window.syncAllSignalModeButtons === 'function') window.syncAllSignalModeButtons();
+    updateHudLegalStatus(payload);
 
     // 1. CARTOGRAPHY (COMPACT CLICKABLE FULL-SYSTEM BODY TABLE + 2-WAY SYSTEM MAP SYNC)
     if (dashWidgetsState.panelMiniExplorer && exp) {
@@ -4943,6 +4988,7 @@ function showView(view, btn) {
             if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
                 window.updateDashboardMiniWidgets(latestTelemetryPayload);
             }
+            if (typeof updateHudLegalStatus === 'function') updateHudLegalStatus(latestTelemetryPayload);
             if (typeof renderLiveComms === 'function') renderLiveComms();
             if (typeof pollCockpitData === 'function') setTimeout(pollCockpitData, 80);
         } else {

@@ -1712,10 +1712,12 @@ async function pollCockpitData() {
         const ctrl = cachedJournalState.controllingPower || 'Contested / Unoccupied';
         const reinf = Number(cachedJournalState.ppReinforcement || 0);
         const under = Number(cachedJournalState.ppUndermining || 0);
+        const hasScores = (reinf > 0 || under > 0);
         const ppMeta = (typeof window.edPowerplayMeta === 'function') ? window.edPowerplayMeta(ctrl) : null;
-        const ppSvg = (typeof window.edPowerplayIcon === 'function' && ppMeta)
-          ? window.edPowerplayIcon(ctrl, 17)
-          : (typeof window.edPowerplaySymbolIcon === 'function' ? window.edPowerplaySymbolIcon(15, ppMeta ? ppMeta.color : '') : '');
+        const logoSize = hasScores ? 58 : 40;
+        const ppLogoSvg = (typeof window.edPowerplayIcon === 'function' && ppMeta)
+          ? window.edPowerplayIcon(ctrl, logoSize)
+          : '';
         const ppAccent = ppMeta ? ppMeta.color : 'var(--ed-orange)';
         const stLow = String(stateBadge).toLowerCase();
         const stMeta = (typeof window.edPowerplayStateMeta === 'function') ? window.edPowerplayStateMeta(stateBadge) : null;
@@ -1726,22 +1728,26 @@ async function pollCockpitData() {
           : (stLow.includes('contested') ? 'warn' : 'info')));
         const stStateClass = stMeta ? `pp-state-${stMeta.key}` : '';
         ppHtml = `
-          <div style="background:rgba(0,0,0,0.45); border-left:3px solid ${ppAccent}; padding:5px 8px; display:grid; grid-template-columns: 110px 1fr; row-gap:3px; column-gap:8px; align-items:center;">
-            <span style="color:${ppAccent}; font-weight:bold;">Powerplay:</span>
-            <span style="display:inline-flex; align-items:center; gap:6px; color:#fff; font-weight:bold; min-width:0;">
-              ${ppSvg}
-              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${telEsc(ctrl)}</span>
-            </span>
+          <div style="background:rgba(0,0,0,0.45); border-left:3px solid ${ppAccent}; padding:6px 10px 6px 8px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+            <div style="flex:1; min-width:0; display:grid; grid-template-columns: 110px minmax(0, 1fr); row-gap:3px; column-gap:8px; align-items:center;">
+              <span style="color:${ppAccent}; font-weight:bold;">Powerplay:</span>
+              <span style="color:#fff; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${telEsc(ctrl)}">${telEsc(ctrl)}</span>
 
-            <span style="color:var(--ed-highlight); font-weight:bold;">Power State:</span>
-            <span><span class="ed-badge ${stCls} ${stStateClass}" style="font-size:10px; display:inline-flex; align-items:center; gap:5px;">${stIco}<span>${telEsc(stateBadge)}</span></span></span>
+              <span style="color:var(--ed-highlight); font-weight:bold;">Power State:</span>
+              <span><span class="ed-badge ${stCls} ${stStateClass}" style="font-size:10px; display:inline-flex; align-items:center; gap:5px;">${stIco}<span>${telEsc(stateBadge)}</span></span></span>
 
-            ${(reinf > 0 || under > 0) ? `
-              <span style="color:var(--ed-highlight); font-weight:bold;">Reinforcement:</span>
-              <span style="color:var(--ed-green); font-weight:bold;">+${reinf.toLocaleString()}</span>
+              ${hasScores ? `
+                <span style="color:var(--ed-highlight); font-weight:bold;">Reinforcement:</span>
+                <span style="color:var(--ed-green); font-weight:bold;">+${reinf.toLocaleString()}</span>
 
-              <span style="color:var(--ed-highlight); font-weight:bold;">Undermining:</span>
-              <span style="color:var(--ed-red); font-weight:bold;">-${under.toLocaleString()}</span>
+                <span style="color:var(--ed-highlight); font-weight:bold;">Undermining:</span>
+                <span style="color:var(--ed-red); font-weight:bold;">-${under.toLocaleString()}</span>
+              ` : ''}
+            </div>
+            ${ppLogoSvg ? `
+              <div style="flex-shrink:0; display:flex; align-items:center; justify-content:center; padding-left:4px; filter:drop-shadow(0 0 6px color-mix(in srgb, ${ppAccent} 45%, transparent));" title="${telEsc(ctrl)}">
+                ${ppLogoSvg}
+              </div>
             ` : ''}
           </div>
         `;
@@ -1880,13 +1886,18 @@ async function pollCockpitData() {
       }
 
       if (document.getElementById('hudLegal')) {
+        const hudLegalEl = document.getElementById('hudLegal');
         let legal = statusData.LegalState || "Clean";
         let legalColor = 'var(--ed-highlight)';
         if (legal === "Hostile" || legal === "Wanted" || legal === "Warrant" || legal === "IllegalCargo" || legal === "PassengerWanted") legalColor = 'var(--ed-red)';
         else if (legal === "Lawless") legalColor = 'var(--ed-warning)';
         else if (legal === "Allied" || legal === "Friendly") legalColor = 'var(--ed-green)';
-        document.getElementById('hudLegal').innerText = legal;
-        document.getElementById('hudLegal').style.color = legalColor;
+        hudLegalEl.dataset.baseLegal = legal;
+        hudLegalEl.innerText = legal;
+        hudLegalEl.style.color = legalColor;
+        if (typeof window.updateHudLegalStatus === 'function' && /^clean$/i.test(legal)) {
+          window.updateHudLegalStatus(payload);
+        }
       }
 
       if (statusData.Fuel && document.getElementById('fuelText')) {

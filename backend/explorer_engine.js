@@ -48,7 +48,7 @@ function isSystemInhabited(sysRec) {
  if (sysLow && PRECHARTED_CORE_SYSTEMS.has(sysLow)) return true;
  if (Number(sysRec.population || 0) > 0) return true;
  const eco = String(sysRec.systemEconomy || '').trim();
- if (eco && !/^(none|---|unknown economy|\$economy_none;?)$/i.test(eco)) return true;
+ if (eco && !/^(none|---|unknown(\s+economy)?|\$economy_(none|undefined);?)$/i.test(eco)) return true;
  const sec = String(sysRec.systemSecurity || '').trim();
  if (sec && /\b(high|medium|low)\b/i.test(sec)) return true;
  return false;
@@ -730,8 +730,8 @@ function computeCartoBreakdown(body, inhabitedSys = false) {
  }
 
  const isStar = body.bodyType === 'Star';
- const isFirstDisc = !inhabitedSys && !body.wasDiscovered && !body.wasMapped && (!body.wasFootfalled || !!body.footfalledByCmdr);
- const isFirstMap = !inhabitedSys && !body.wasMapped;
+ const isFirstDisc = !inhabitedSys && body.wasDiscovered === false && (isStar || body.wasMapped !== true) && (!body.wasFootfalled || !!body.footfalledByCmdr);
+ const isFirstMap = !inhabitedSys && !isStar && body.wasMapped === false;
  const isMapped = !!body.mappedByCmdr;
  const isTerraformable = body.terraformState && body.terraformState !== '' && body.terraformState !== 'None';
 
@@ -997,7 +997,7 @@ function refreshBodyValues(body, inhabitedSys = false) {
  body.scanStage = body.mappedByCmdr ? 'DSS' : 'FSS';
  body.isPopulated = !!inhabitedSys;
  body.footfalledByCmdr = !!body.footfalledByCmdr;
- body.isUnregistered = !inhabitedSys && !body.wasDiscovered && !body.wasMapped && (!body.wasFootfalled || body.footfalledByCmdr);
+ body.isUnregistered = !inhabitedSys && body.wasDiscovered === false && (isStar || body.wasMapped !== true) && (!body.wasFootfalled || body.footfalledByCmdr);
  body.disembarkBlocked = isBodyDisembarkBlocked(body);
  body.nightSideRequired = isBodyNightSideRequired(body);
  body.canDisembark = !isStar && !!body.landable && !body.disembarkBlocked;
@@ -1317,8 +1317,8 @@ function ensureCachedBody(sysRecord, bodyId, bodyName) {
  absoluteMagnitude: null,
  terraformState: '',
  volcanism: '',
- wasDiscovered: true,
- wasMapped: true,
+ wasDiscovered: null,
+ wasMapped: null,
  wasFootfalled: false,
  footfalledByCmdr: false,
  firstFootfallTs: '',
@@ -1550,6 +1550,7 @@ function ingestExplorerEventsFromLines(lines, liveSignalsMap) {
  b.distanceLS = Math.round(Number(ev.DistanceFromArrivalLS || 0));
  if (ev.WasDiscovered !== undefined) b.wasDiscovered = !!ev.WasDiscovered;
  if (ev.WasMapped !== undefined) b.wasMapped = !!ev.WasMapped;
+ else if (ev.StarType || ev.WasDiscovered === false) b.wasMapped = false;
  if (ev.WasFootfalled !== undefined) b.wasFootfalled = !!ev.WasFootfalled || !!b.footfalledByCmdr;
 
  if (Array.isArray(ev.Parents) && ev.Parents.length > 0) {
@@ -2464,12 +2465,16 @@ function enrichBodiesWithLiveExobio(sysName, bodiesList, inhabitedSys = false, i
 
 // Accurate unregistered check: excludes populated systems & any system discovered/mapped/footfalled by others
 function computeSystemUnregistered(sysRec, bodiesList) {
- if (!sysRec || isSystemInhabited(sysRec)) return false;
- if (!Array.isArray(bodiesList) || bodiesList.length === 0) return false;
- const stars = bodiesList.filter(b => b.bodyType === 'Star');
- if (stars.length === 0) return false;
- if (bodiesList.some(b => b.wasDiscovered === true || b.wasMapped === true || (b.wasFootfalled === true && !b.footfalledByCmdr))) return false;
- return stars.every(s => s.wasDiscovered === false);
+  if (!sysRec || isSystemInhabited(sysRec)) return false;
+  if (!Array.isArray(bodiesList) || bodiesList.length === 0) return false;
+  const scanned = bodiesList.filter(b => b.wasDiscovered === true || b.wasDiscovered === false);
+  if (scanned.length === 0) return false;
+  if (scanned.some(b =>
+    b.wasDiscovered === true ||
+    (b.bodyType !== 'Star' && b.wasMapped === true) ||
+    (b.wasFootfalled === true && !b.footfalledByCmdr)
+  )) return false;
+  return scanned.every(b => b.wasDiscovered === false);
 }
 
 // --- AGGREGATED LEDGER & TOTALS BUILDER ---

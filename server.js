@@ -384,17 +384,19 @@ function handleHttpRequest(req, res) {
     return;
   }
 
-  // Edge Neural & Cloud TTS Engine (1000-char stream, RAM + persistent disk cache, per-voice prewarm)
+  // Edge Neural & Cloud TTS Engine (serialized fresh sockets, SSML-safe, buffered delivery, RAM + disk cache)
   const _crypto = require('crypto');
   const TTS_DISK_CACHE_DIR = path.join(USERDATA_DIR, 'tts_cache');
   const TTS_RAM_LIMIT = 120;
   const TTS_DISK_LIMIT = 260;
+  const TTS_MIN_VALID_BYTES = 256;
 
   if (!global._edTtsEngineInit) {
     global._edTtsEngineInit = true;
     global._edTtsCache = global._edTtsCache || new Map();
-    global._edWarmEdgePool = new Map();
-    global._edWarmEdgeLocks = new Set();
+    global._edTtsLiveQueue = [];
+    global._edTtsBgQueue = [];
+    global._edTtsWorkerBusy = false;
 
     try { fs.mkdirSync(TTS_DISK_CACHE_DIR, { recursive: true }); } catch (_) {}
 
@@ -404,25 +406,30 @@ function handleHttpRequest(req, res) {
     };
 
     global._edTtsReadCache = (cacheKey) => {
-      if (global._edTtsCache.has(cacheKey)) return global._edTtsCache.get(cacheKey);
+      if (global._edTtsCache.has(cacheKey)) {
+        const memBuf = global._edTtsCache.get(cacheKey);
+        if (memBuf && memBuf.length >= TTS_MIN_VALID_BYTES) return memBuf;
+        global._edTtsCache.delete(cacheKey);
+      }
       try {
         const fp = global._edTtsDiskFile(cacheKey);
         if (fs.existsSync(fp)) {
           const buf = fs.readFileSync(fp);
-          if (buf && buf.length > 0) {
+          if (buf && buf.length >= TTS_MIN_VALID_BYTES) {
             if (global._edTtsCache.size >= TTS_RAM_LIMIT) {
               global._edTtsCache.delete(global._edTtsCache.keys().next().value);
             }
             global._edTtsCache.set(cacheKey, buf);
             return buf;
           }
+          try { fs.unlinkSync(fp); } catch (_) {}
         }
       } catch (_) {}
       return null;
     };
 
     global._edTtsWriteCache = (cacheKey, buf) => {
-      if (!buf || !buf.length) return;
+      if (!buf || buf.length < TTS_MIN_VALID_BYTES) return;
       if (global._edTtsCache.size >= TTS_RAM_LIMIT) {
         global._edTtsCache.delete(global._edTtsCache.keys().next().value);
       }
@@ -444,58 +451,154 @@ function handleHttpRequest(req, res) {
       } catch (_) {}
     };
 
-    global._edPrewarmEdgeVoice = async (voiceId = 'en-GB-RyanNeural') => {
-      const v = String(voiceId || 'en-GB-RyanNeural').replace(/[^a-zA-Z0-9-]/g, '') || 'en-GB-RyanNeural';
-      const existing = global._edWarmEdgePool.get(v);
-      if (global._edWarmEdgeLocks.has(v) || (existing && (Date.now() - existing.ts) < 18000)) return true;
-      global._edWarmEdgeLocks.add(v);
-      let ok = false;
-      try {
-        const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
-        const t = new MsEdgeTTS();
-        await t.setMetadata(v, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-        global._edWarmEdgePool.set(v, { tts: t, ts: Date.now() });
-        ok = true;
-      } catch (_) {}
-      global._edWarmEdgeLocks.delete(v);
-      return ok;
+    global._edSanitizeEdgeText = (text) => {
+      return String(text || '')
+        .replace(/[\x00-\x1F\x7F]/g, ' ')
+        .replace(/[“”„"]/g, ' ')
+        .replace(/[‘’\x60]/g, "'")
+        .replace(/&/g, ' and ')
+        .replace(/[<>]/g, ' ')
+        .replace(/[•·▪●★☆◆◇►▶→←↑↓✓✔✗✘]/g, ', ')
+        .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
     };
 
-    global._edTakeOrCreateEdgeTts = async (voiceId) => {
-      const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
-      const warm = global._edWarmEdgePool.get(voiceId);
-      if (warm && (Date.now() - warm.ts) < 20000) {
-        global._edWarmEdgePool.delete(voiceId);
-        setTimeout(() => { global._edPrewarmEdgeVoice(voiceId); }, 250);
-        return warm.tts;
+    global._edSplitEdgeSegments = (text, maxChars = 320) => {
+      const clean = global._edSanitizeEdgeText(text);
+      if (!clean) return [];
+      if (clean.length <= maxChars) return [clean];
+      const parts = clean.match(/[^.!?]+[.!?]*/g) || [clean];
+      const segs = [];
+      let cur = '';
+      for (let i = 0; i < parts.length; i++) {
+        let p = parts[i].trim();
+        if (!p) continue;
+        if (p.length > maxChars) {
+          const words = p.split(/\s+/);
+          for (let w = 0; w < words.length; w++) {
+            const nextW = cur ? (cur + ' ' + words[w]) : words[w];
+            if (nextW.length > maxChars && cur) {
+              segs.push(cur);
+              cur = words[w];
+            } else {
+              cur = nextW;
+            }
+          }
+          continue;
+        }
+        const next = cur ? (cur + ' ' + p) : p;
+        if (next.length > maxChars && cur) {
+          segs.push(cur);
+          cur = p;
+        } else {
+          cur = next;
+        }
       }
-      const tts = new MsEdgeTTS();
-      await tts.setMetadata(voiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-      setTimeout(() => { global._edPrewarmEdgeVoice(voiceId); }, 400);
-      return tts;
+      if (cur) segs.push(cur);
+      return segs;
     };
 
-    global._edSynthesizeEdgeToBuffer = async (voiceId, text, timeoutMs = 8500) => {
-      let tts = null;
-      try {
-        tts = await global._edTakeOrCreateEdgeTts(voiceId);
-        const safeQ = String(text || '').replace(/&/g, ' and ').replace(/[<>]/g, ' ');
-        const out = tts.toStream(safeQ);
-        const stream = (out && out.audioStream) ? out.audioStream : out;
-        const chunks = [];
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('Edge TTS timeout')), timeoutMs);
-          stream.on('data', (c) => chunks.push(c));
-          stream.on('end', () => { clearTimeout(timer); resolve(); });
-          stream.on('error', (err) => { clearTimeout(timer); reject(err); });
+    global._edDrainTtsQueue = () => {
+      if (global._edTtsWorkerBusy) return;
+      const job = global._edTtsLiveQueue.length > 0
+        ? global._edTtsLiveQueue.shift()
+        : global._edTtsBgQueue.shift();
+      if (!job) return;
+      global._edTtsWorkerBusy = true;
+      Promise.resolve()
+        .then(() => job.fn())
+        .then((res) => job.resolve(res))
+        .catch((err) => job.reject(err))
+        .finally(() => {
+          global._edTtsWorkerBusy = false;
+          const delay = global._edTtsLiveQueue.length > 0 ? 30 : 350;
+          setTimeout(() => global._edDrainTtsQueue(), delay);
         });
-        return Buffer.concat(chunks);
-      } finally {
-        try { if (tts && typeof tts.close === 'function') tts.close(); } catch (_) {}
-      }
     };
 
-    setTimeout(() => { global._edPrewarmEdgeVoice('en-GB-RyanNeural'); }, 450);
+    global._edEnqueueEdgeTask = (fn, highPriority = true) => {
+      return new Promise((resolve, reject) => {
+        const job = { fn, resolve, reject };
+        if (highPriority) global._edTtsLiveQueue.push(job);
+        else global._edTtsBgQueue.push(job);
+        global._edDrainTtsQueue();
+      });
+    };
+
+    global._edSynthesizeSingleSegment = async (voiceId, segText, timeoutMs = 15000, maxAttempts = 3) => {
+      const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
+      let lastErr = null;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let tts = null;
+        try {
+          tts = new MsEdgeTTS();
+          await tts.setMetadata(voiceId, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+          const out = tts.toStream(segText);
+          if (out && out.metadataStream && typeof out.metadataStream.on === 'function') {
+            out.metadataStream.on('error', () => {});
+          }
+          const stream = (out && out.audioStream) ? out.audioStream : out;
+          const chunks = [];
+          await new Promise((resolve, reject) => {
+            let settled = false;
+            let endedCleanly = false;
+            const finish = (err) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (err) reject(err);
+              else resolve();
+            };
+            const timer = setTimeout(() => finish(new Error('Edge TTS timeout')), timeoutMs);
+            stream.on('data', (c) => {
+              if (c && c.length) chunks.push(c);
+            });
+            stream.on('end', () => {
+              endedCleanly = true;
+              finish(null);
+            });
+            stream.on('close', () => {
+              if (!endedCleanly) finish(new Error('Edge TTS stream closed prematurely'));
+            });
+            stream.on('error', (err) => {
+              finish(err || new Error('Edge TTS stream error'));
+            });
+          });
+
+          const buf = Buffer.concat(chunks);
+          if (buf.length < TTS_MIN_VALID_BYTES) {
+            throw new Error('Incomplete Edge TTS audio (' + buf.length + ' bytes)');
+          }
+          return buf;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < maxAttempts) {
+            await new Promise(r => setTimeout(r, attempt === 1 ? 220 : 550));
+          }
+        } finally {
+          try { if (tts && typeof tts.close === 'function') tts.close(); } catch (_) {}
+        }
+      }
+      throw lastErr || new Error('Edge TTS failed');
+    };
+
+    global._edSynthesizeEdgeToBuffer = (voiceId, text, opts = {}) => {
+      const highPriority = opts.highPriority !== false;
+      const timeoutMs = Number(opts.timeoutMs || 6500);
+      const maxAttempts = Number(opts.maxAttempts || 3);
+      const segs = global._edSplitEdgeSegments(text, 320);
+      if (segs.length === 0) return Promise.reject(new Error('Empty Edge TTS text'));
+
+      return global._edEnqueueEdgeTask(async () => {
+        const partBuffers = [];
+        for (let i = 0; i < segs.length; i++) {
+          const b = await global._edSynthesizeSingleSegment(voiceId, segs[i], timeoutMs, maxAttempts);
+          partBuffers.push(b);
+        }
+        return partBuffers.length === 1 ? partBuffers[0] : Buffer.concat(partBuffers);
+      }, highPriority);
+    };
   }
 
   if (!global._edQueueTtsBackgroundFill) {
@@ -505,7 +608,7 @@ function handleHttpRequest(req, res) {
       const items = (Array.isArray(list) ? list : [])
         .map(p => String(p || '').trim().slice(0, 950))
         .filter(Boolean)
-        .slice(0, 24);
+        .slice(0, 16);
       if (items.length === 0 || global._edTtsBgActive.has(v)) return;
       global._edTtsBgActive.add(v);
 
@@ -516,14 +619,14 @@ function handleHttpRequest(req, res) {
             const cKey = 'edge|' + v + '|' + phrase;
             if (global._edTtsReadCache(cKey)) continue;
             try {
-              const buf = await global._edSynthesizeEdgeToBuffer(v, phrase, 9000);
-              if (buf && buf.length > 0) {
+              const buf = await global._edSynthesizeEdgeToBuffer(v, phrase, { highPriority: false, timeoutMs: 15000, maxAttempts: 2 });
+              if (buf && buf.length >= TTS_MIN_VALID_BYTES) {
                 global._edTtsWriteCache(cKey, buf);
               }
             } catch (_) {
               break;
             }
-            await new Promise(r => setTimeout(r, 240));
+            await new Promise(r => setTimeout(r, 450));
           }
         } finally {
           global._edTtsBgActive.delete(v);
@@ -539,46 +642,26 @@ function handleHttpRequest(req, res) {
         return res.end(JSON.stringify({ ok: false, error: err.message }));
       }
       const voice = String(payload?.voice || 'en-GB-RyanNeural').replace(/[^a-zA-Z0-9-]/g, '') || 'en-GB-RyanNeural';
-      const prioRaw = Array.isArray(payload?.priorityPhrases)
-        ? payload.priorityPhrases
-        : (Array.isArray(payload?.phrases) ? payload.phrases.slice(0, 2) : []);
-      const bgRaw = Array.isArray(payload?.backgroundPhrases)
-        ? payload.backgroundPhrases
-        : (Array.isArray(payload?.phrases) ? payload.phrases.slice(2) : []);
-
-      const priorityList = prioRaw.map(p => String(p || '').trim().slice(0, 950)).filter(Boolean).slice(0, 2);
-      const startedAt = Date.now();
-      const warmed = await global._edPrewarmEdgeVoice(voice);
+      const allPhrases = [
+        ...(Array.isArray(payload?.priorityPhrases) ? payload.priorityPhrases : []),
+        ...(Array.isArray(payload?.backgroundPhrases) ? payload.backgroundPhrases : []),
+        ...((!payload?.priorityPhrases && !payload?.backgroundPhrases && Array.isArray(payload?.phrases)) ? payload.phrases : [])
+      ];
       let cachedCount = 0;
-      let generatedCount = 0;
-      const DEADLINE_MS = 2900;
-
-      for (let i = 0; i < priorityList.length; i++) {
-        const phrase = priorityList[i];
-        const cKey = 'edge|' + voice + '|' + phrase;
-        if (global._edTtsReadCache(cKey)) {
-          cachedCount++;
-          continue;
-        }
-        if ((Date.now() - startedAt) >= DEADLINE_MS) break;
-        try {
-          const remMs = Math.max(1400, DEADLINE_MS - (Date.now() - startedAt) + 900);
-          const buf = await global._edSynthesizeEdgeToBuffer(voice, phrase, remMs);
-          if (buf && buf.length > 0) {
-            global._edTtsWriteCache(cKey, buf);
-            generatedCount++;
-          }
-        } catch (_) {
-          break;
-        }
+      const missing = [];
+      for (let i = 0; i < allPhrases.length; i++) {
+        const phrase = String(allPhrases[i] || '').trim().slice(0, 950);
+        if (!phrase) continue;
+        if (global._edTtsReadCache('edge|' + voice + '|' + phrase)) cachedCount++;
+        else missing.push(phrase);
       }
 
-      if (bgRaw.length > 0) {
-        setTimeout(() => { global._edQueueTtsBackgroundFill(voice, bgRaw); }, 350);
+      if (missing.length > 0) {
+        setTimeout(() => { global._edQueueTtsBackgroundFill(voice, missing); }, 800);
       }
 
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, voice, warmed, cachedCount, generatedCount, queuedBackground: bgRaw.length, elapsedMs: Date.now() - startedAt }));
+      res.end(JSON.stringify({ ok: true, voice, warmed: true, cachedCount, generatedCount: 0, queuedBackground: missing.length }));
     });
     return;
   }
@@ -602,36 +685,20 @@ function handleHttpRequest(req, res) {
 
     if (engine === 'edge' && voice) {
       (async () => {
-        let tts = null;
         try {
-          tts = await global._edTakeOrCreateEdgeTts(voice);
-          const safeQ = q.replace(/&/g, ' and ').replace(/[<>]/g, ' ');
-          const out = tts.toStream(safeQ);
-          const stream = (out && out.audioStream) ? out.audioStream : out;
-          const chunks = [];
-          let headersWritten = false;
-          await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('Edge TTS timeout')), 12000);
-            stream.on('data', (c) => {
-              chunks.push(c);
-              if (!headersWritten && !res.headersSent) {
-                headersWritten = true;
-                res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-cache' });
-              }
-              if (headersWritten && !res.writableEnded) res.write(c);
-            });
-            stream.on('end', () => { clearTimeout(timer); resolve(); });
-            stream.on('error', (err) => { clearTimeout(timer); reject(err); });
-          });
-          const buf = Buffer.concat(chunks);
-          if (buf.length) global._edTtsWriteCache(cacheKey, buf);
-          if (headersWritten && !res.writableEnded) res.end();
-          else if (!res.headersSent) { res.writeHead(502); res.end('Empty Edge TTS audio'); }
+          const buf = await global._edSynthesizeEdgeToBuffer(voice, q, { highPriority: true, timeoutMs: 15000, maxAttempts: 3 });
+          global._edTtsWriteCache(cacheKey, buf);
+          if (!res.headersSent && !res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=3600' });
+            res.end(buf);
+          }
         } catch (err) {
-          if (!res.headersSent) { res.writeHead(502); res.end('Edge TTS failed'); }
-          else if (!res.writableEnded) res.end();
-        } finally {
-          try { if (tts && typeof tts.close === 'function') tts.close(); } catch (_) {}
+          const preview = q.slice(0, 80);
+          console.warn('[TTS] Edge synthesis failed after 3 tries (' + voice + ', len=' + q.length + ', "' + preview + '"):', err && err.message ? err.message : String(err));
+          if (!res.headersSent && !res.writableEnded) {
+            res.writeHead(502);
+            res.end('Edge TTS failed');
+          }
         }
       })();
       return;
@@ -657,7 +724,7 @@ function handleHttpRequest(req, res) {
         up.on('data', (c) => chunks.push(c));
         up.on('end', () => {
           const buf = Buffer.concat(chunks);
-          global._edTtsWriteCache(cacheKey, buf);
+          if (buf.length >= TTS_MIN_VALID_BYTES) global._edTtsWriteCache(cacheKey, buf);
           if (!res.headersSent) {
             res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=3600' });
             res.end(buf);
