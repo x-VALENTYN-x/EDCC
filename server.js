@@ -1,7 +1,7 @@
 // server.js
 // Modular HTTP Router for Elite Dangerous Command Center
-// Backend engines: storage, fleet_engine, explorer_engine, records_engine, journal_parser, edsm_engine, spansh_engine, setup_engine, updater_engine
-// Unified (CC-13 + CC-14 + CC-15): Embeddable inside Electron main.js AND 100% standalone-compatible via `node server.js`.
+// Backend engines: storage, fleet_engine, explorer_engine, records_engine, journal_parser, edsm_engine, spansh_engine, setup_engine, updater_engine, uplink_service
+// Unified (CC-13 + CC-14 + CC-15 + CC-18): Embeddable inside Electron main.js AND 100% standalone-compatible via `node server.js`.
 
 const http = require('http');
 const fs = require('fs');
@@ -46,7 +46,8 @@ const {
 
 const {
   buildTelemetryPayload,
-  invalidateJournalCache
+  invalidateJournalCache,
+  registerLiveJournalListener
 } = require('./backend/journal_parser');
 
 const {
@@ -77,6 +78,21 @@ const {
   scheduleBackgroundChecks,
   stopUpdaterTimers
 } = require('./backend/updater_engine');
+
+const {
+  initUplinkService,
+  stopUplinkService,
+  flushUplinkStateNow,
+  reanchorUplinkFromLatestJournal,
+  ingestJournalSnapshot,
+  getUplinkPublicConfig,
+  updateUplinkConfig,
+  getUplinkStatus,
+  testUplinkChannel,
+  releaseUplinkVault,
+  getUplinkDebugSummary,
+  getUplinkSecretValues
+} = require('./backend/uplink_service');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 3847;
@@ -117,16 +133,24 @@ function sanitizeDebugString(input) {
   if (!out) return out;
   try {
     const jDir = getJournalDir();
-    if (jDir) out = out.split(jDir).join("<JOURNAL_DIR>");
+    if (jDir) out = out.split(jDir).join('<JOURNAL_DIR>');
   } catch (e) {}
-  if (USERDATA_DIR) out = out.split(USERDATA_DIR).join("<USERDATA_DIR>");
+  if (USERDATA_DIR) out = out.split(USERDATA_DIR).join('<USERDATA_DIR>');
   try {
     const home = os.homedir();
     if (home && home.length >= 3) {
-      out = out.split(home).join(`<USERPROFILE>`);
+      out = out.split(home).join('<USERPROFILE>');
     }
   } catch (e) {}
-  out = out.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, "<USERPROFILE>");
+  try {
+    const secrets = getUplinkSecretValues();
+    if (Array.isArray(secrets)) {
+      secrets.forEach(sec => {
+        if (sec) out = out.split(sec).join('<REDACTED_KEY>');
+      });
+    }
+  } catch (e) {}
+  out = out.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, '<USERPROFILE>');
   return out;
 }
 
@@ -136,16 +160,16 @@ function installServerDebugCapture() {
   global._edServerDebugLogs = global._edServerDebugLogs || [];
   const pushEntry = (level, args) => {
     try {
-      const msg = args.map(a => (a instanceof Error ? (a.stack || a.message) : (typeof a === "object" ? JSON.stringify(a) : String(a)))).join(" ");
+      const msg = args.map(a => (a instanceof Error ? (a.stack || a.message) : (typeof a === 'object' ? JSON.stringify(a) : String(a)))).join(' ');
       global._edServerDebugLogs.push({ ts: new Date().toISOString(), level, message: sanitizeDebugString(msg).slice(0, 600) });
       if (global._edServerDebugLogs.length > 50) global._edServerDebugLogs.shift();
     } catch (e) {}
   };
   const origErr = console.error.bind(console);
   const origWarn = console.warn.bind(console);
-  console.error = (...args) => { pushEntry("ERROR", args); return origErr(...args); };
-  console.warn = (...args) => { pushEntry("WARN", args); return origWarn(...args); };
-  process.on("unhandledRejection", (reason) => { pushEntry("REJECTION", [reason]); });
+  console.error = (...args) => { pushEntry('ERROR', args); return origErr(...args); };
+  console.warn = (...args) => { pushEntry('WARN', args); return origWarn(...args); };
+  process.on('unhandledRejection', (reason) => { pushEntry('REJECTION', [reason]); });
 }
 installServerDebugCapture();
 
@@ -153,14 +177,16 @@ function buildServerDebugReport() {
   const jDir = getJournalDir();
   const jExists = fs.existsSync(jDir);
   const jFiles = jExists ? getSortedJournalFiles() : [];
-  let latestJournalName = "";
+  let latestJournalName = '';
   let latestJournalSizeKB = 0;
   if (jFiles.length > 0) {
     const cands = [jFiles[0], jFiles[jFiles.length - 1]];
     let bestMt = -1;
     cands.forEach(c => {
       try {
-        const rawC = typeof c === `string` ? c : (c ? (c.fullPath ? c.fullPath : (c.path ? c.path : (c.file ? c.file : (c.name ? c.name : ``)))) : ``); if (!rawC) return; const fullJ = path.isAbsolute(rawC) ? rawC : path.join(jDir, rawC);
+        const rawC = typeof c === 'string' ? c : (c ? (c.fullPath ? c.fullPath : (c.path ? c.path : (c.file ? c.file : (c.name ? c.name : '')))) : '');
+        if (!rawC) return;
+        const fullJ = path.isAbsolute(rawC) ? rawC : path.join(jDir, rawC);
         if (fs.existsSync(fullJ)) {
           const st = fs.statSync(fullJ);
           if (st.mtimeMs > bestMt) {
@@ -175,7 +201,7 @@ function buildServerDebugReport() {
   let statusJsonExists = false;
   let statusJsonAgeSec = null;
   try {
-    const stPath = path.join(jDir, "Status.json");
+    const stPath = path.join(jDir, 'Status.json');
     if (fs.existsSync(stPath)) {
       statusJsonExists = true;
       statusJsonAgeSec = Math.max(0, Math.round((Date.now() - fs.statSync(stPath).mtimeMs) / 1000));
@@ -183,9 +209,9 @@ function buildServerDebugReport() {
   } catch (e) {}
   let ttsDiskCacheFiles = 0;
   try {
-    const ttsDir = path.join(USERDATA_DIR, "tts_cache");
+    const ttsDir = path.join(USERDATA_DIR, 'tts_cache');
     if (fs.existsSync(ttsDir)) {
-      ttsDiskCacheFiles = fs.readdirSync(ttsDir).filter(f => f.endsWith(".mp3")).length;
+      ttsDiskCacheFiles = fs.readdirSync(ttsDir).filter(f => f.endsWith('.mp3')).length;
     }
   } catch (e) {}
   const ec = getExplorerCache() || {};
@@ -204,7 +230,7 @@ function buildServerDebugReport() {
       statusFlags: Number(st.Flags || 0),
       statusFlags2: Number(st.Flags2 || 0),
       hasFuelReading: !!(st.Fuel && st.Fuel.FuelMain !== undefined),
-      shipModel: jn.shipModel || "unknown",
+      shipModel: jn.shipModel || 'unknown',
       isDocked: !!jn.isDocked,
       activeMissions: Number(jn.activeMissionCount || 0),
       systemBodyCount: Number(ex.bodyCount || 0),
@@ -220,8 +246,8 @@ function buildServerDebugReport() {
     ok: true,
     generatedAt: new Date().toISOString(),
     app: {
-      version: runtimeHooks.appVersion || "0.9.0-beta.1",
-      mode: runtimeHooks.isElectron ? "Electron Desktop App" : "Standalone Node Server",
+      version: runtimeHooks.appVersion || '0.9.0-beta.1',
+      mode: runtimeHooks.isElectron ? 'Electron Desktop App' : 'Standalone Node Server',
       platform: process.platform,
       arch: process.arch,
       osRelease: os.release(),
@@ -249,17 +275,18 @@ function buildServerDebugReport() {
       activeShipId: fc.activeShipId ?? null
     },
     updater: {
-      status: upd.status || "idle",
-      currentVersion: upd.currentVersion || "",
-      latestVersion: upd.latestVersion || "",
-      mode: upd.mode || "",
+      status: upd.status || 'idle',
+      currentVersion: upd.currentVersion || '',
+      latestVersion: upd.latestVersion || '',
+      mode: upd.mode || '',
       canAutoInstall: !!upd.canAutoInstall,
-      repo: upd.repo || "",
+      repo: upd.repo || '',
       autoCheck: !!upd.autoCheck,
       allowPrerelease: !!upd.allowPrerelease,
-      lastCheckedAt: upd.lastCheckedAt || "",
-      error: sanitizeDebugString(upd.error || "")
+      lastCheckedAt: upd.lastCheckedAt || '',
+      error: sanitizeDebugString(upd.error || '')
     },
+    uplink: getUplinkDebugSummary(),
     telemetryHealth,
     recentServerLogs: Array.isArray(global._edServerDebugLogs) ? global._edServerDebugLogs.slice(-40) : []
   };
@@ -268,6 +295,7 @@ function buildServerDebugReport() {
 function flushAllCaches() {
   try { flushExplorerCacheNow(); } catch (e) {}
   try { flushFleetCacheNow(); } catch (e) {}
+  try { flushUplinkStateNow(); } catch (e) {}
   try { flushStorageNow(); } catch (e) {}
 }
 
@@ -356,7 +384,6 @@ function handleHttpRequest(req, res) {
     return;
   }
 
-  // Runtime environment & path diagnostics
   // Edge Neural & Cloud TTS Engine (1000-char stream, RAM + persistent disk cache, per-voice prewarm)
   const _crypto = require('crypto');
   const TTS_DISK_CACHE_DIR = path.join(USERDATA_DIR, 'tts_cache');
@@ -404,7 +431,6 @@ function handleHttpRequest(req, res) {
         fs.mkdirSync(TTS_DISK_CACHE_DIR, { recursive: true });
         const fp = global._edTtsDiskFile(cacheKey);
         fs.writeFile(fp, buf, () => {
-          // Prune oldest cached clips if disk cache grows past limit
           fs.readdir(TTS_DISK_CACHE_DIR, (err, files) => {
             if (err || !Array.isArray(files) || files.length <= TTS_DISK_LIMIT) return;
             const mp3s = files.filter(f => f.endsWith('.mp3')).map(f => {
@@ -547,7 +573,6 @@ function handleHttpRequest(req, res) {
         }
       }
 
-      // Fill remaining static core alerts silently in the background (zero boot delay, saved to disk)
       if (bgRaw.length > 0) {
         setTimeout(() => { global._edQueueTtsBackgroundFill(voice, bgRaw); }, 350);
       }
@@ -651,7 +676,69 @@ function handleHttpRequest(req, res) {
     return fetchTts(gUrl, 0);
   }
 
-if (cleanUrl === '/api/app/info' && req.method === 'GET') {
+  // CC-18: Silent Background Community Data Uplink APIs (EDDN / EDSM / Inara / Anti-Snipe Vault)
+  if (cleanUrl === '/api/uplink/status' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      ok: true,
+      status: getUplinkStatus(),
+      config: getUplinkPublicConfig()
+    }));
+    return;
+  }
+
+  if (cleanUrl === '/api/uplink/config' && req.method === 'POST') {
+    readJsonBody(req, (err, payload) => {
+      if (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+        return;
+      }
+      try {
+        const result = updateUplinkConfig(payload || {});
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(result));
+      } catch (cfgErr) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: cfgErr.message }));
+      }
+    });
+    return;
+  }
+
+  if (cleanUrl === '/api/uplink/test' && req.method === 'POST') {
+    readJsonBody(req, (err, payload) => {
+      if (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+        return;
+      }
+      testUplinkChannel(payload || {})
+        .then(result => {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
+        })
+        .catch(testErr => {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, message: testErr.message || 'Test failed' }));
+        });
+    });
+    return;
+  }
+
+  if (cleanUrl === '/api/uplink/release-vault' && req.method === 'POST') {
+    try {
+      const result = releaseUplinkVault();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(result));
+    } catch (vaultErr) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: vaultErr.message }));
+    }
+    return;
+  }
+
+  if (cleanUrl === '/api/app/info' && req.method === 'GET') {
     const jDir = getJournalDir();
     const jExists = fs.existsSync(jDir);
     const jCount = jExists ? getSortedJournalFiles().length : 0;
@@ -750,6 +837,7 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
           syncAllHistoricalJournals,
           syncAllFleetJournals
         });
+        reanchorUplinkFromLatestJournal();
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(result));
       } catch (saveErr) {
@@ -822,6 +910,7 @@ if (cleanUrl === '/api/app/info' && req.method === 'GET') {
 
   if (cleanUrl === '/api/shutdown' && req.method === 'POST') {
     stopUpdaterTimers();
+    stopUplinkService();
     flushAllCaches();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
@@ -1171,6 +1260,10 @@ function startServer(options = {}) {
   syncAllHistoricalJournals(false);
   syncAllFleetJournals(false);
 
+  // CC-18: Initialize silent background Uplink Service & hook live journal snapshots
+  initUplinkService({ appVersion: runtimeHooks.appVersion });
+  registerLiveJournalListener(ingestJournalSnapshot);
+
   return new Promise((resolve, reject) => {
     const srv = http.createServer(handleHttpRequest);
     let retriedFallback = false;
@@ -1214,7 +1307,7 @@ function startServer(options = {}) {
       console.log(` Storage: ${STORAGE_FILE}`);
       console.log(` Explorer Cache: ${EXPLORER_CACHE_FILE} (${totalSys} systems)`);
       console.log(` Fleet Cache: ${FLEET_CACHE_FILE} (${totalShips} ships)`);
-      console.log(` Setup & Updater: Enabled (/api/setup/* + /api/updater/*)`);
+      console.log(` Setup, Updater & Uplink: Enabled (/api/setup/* + /api/updater/* + /api/uplink/*)`);
       console.log(`==================================================`);
 
       resolve({
@@ -1229,6 +1322,7 @@ function startServer(options = {}) {
 
 function stopServer() {
   stopUpdaterTimers();
+  stopUplinkService();
   flushAllCaches();
   return new Promise((resolve) => {
     if (!activeServer) {
@@ -1259,11 +1353,13 @@ function getServerInfo() {
 if (require.main === module) {
   process.on('SIGINT', () => {
     stopUpdaterTimers();
+    stopUplinkService();
     flushAllCaches();
     process.exit(0);
   });
   process.on('SIGTERM', () => {
     stopUpdaterTimers();
+    stopUplinkService();
     flushAllCaches();
     process.exit(0);
   });

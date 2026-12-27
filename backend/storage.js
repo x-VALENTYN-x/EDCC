@@ -1,7 +1,6 @@
 // backend/storage.js
 // Shared paths, journal file discovery, atomic writes & permanent desktop storage
-// Update v5 (CC-13): Electron %APPDATA%\ED-Command-Center\ support with automatic 1-time legacy userdata migration
-//                    and app_config.json custom journal folder support (ready for CC-14 First-Run Setup Wizard).
+// Update v6 (CC-18): Added persistent Uplink config, Anti-Snipe vault & offline retry queue paths
 
 const fs = require('fs');
 const path = require('path');
@@ -21,6 +20,9 @@ const STORAGE_FILE = path.join(USERDATA_DIR, 'command_center_data.json');
 const EXPLORER_CACHE_FILE = path.join(USERDATA_DIR, 'explorer_cache.json');
 const FLEET_CACHE_FILE = path.join(USERDATA_DIR, 'fleet_cache.json');
 const APP_CONFIG_FILE = path.join(USERDATA_DIR, 'app_config.json');
+const UPLINK_CONFIG_FILE = path.join(USERDATA_DIR, 'uplink_config.json');
+const UPLINK_VAULT_FILE = path.join(USERDATA_DIR, 'uplink_vault.json');
+const UPLINK_QUEUE_FILE = path.join(USERDATA_DIR, 'uplink_queue.json');
 const DEFAULT_ED_JOURNAL_DIR = path.join(os.homedir(), 'Saved Games', 'Frontier Developments', 'Elite Dangerous');
 
 const STORAGE_SAVE_DEBOUNCE_MS = 300;
@@ -48,7 +50,10 @@ function migrateLegacyUserdataIfNeeded() {
     'explorer_cache.json',
     'fleet_cache.json',
     'window_pos.ini',
-    'app_config.json'
+    'app_config.json',
+    'uplink_config.json',
+    'uplink_vault.json',
+    'uplink_queue.json'
   ];
 
   for (const legacyDir of candidates) {
@@ -413,6 +418,9 @@ module.exports = {
   EXPLORER_CACHE_FILE,
   FLEET_CACHE_FILE,
   APP_CONFIG_FILE,
+  UPLINK_CONFIG_FILE,
+  UPLINK_VAULT_FILE,
+  UPLINK_QUEUE_FILE,
   DEFAULT_ED_JOURNAL_DIR,
   get ED_JOURNAL_DIR() { return activeJournalDir; },
   getJournalDir,

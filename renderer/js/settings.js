@@ -3,6 +3,7 @@
 // Etappe 2A: Legacy COVAS 1.0 engine & UI removed — cleanly delegates COVAS tab to COVAS 4.0 (covas.js) (BUG-016)
 // Ronde 2 Audit (BUG-042): Eliminated 3x redundant startup saveSettings() calls via persist flag
 // CC-30: Added SYSTEM tab with Shutdown Sequence settings (Full / Fast / Off, Power-Down Tone, COVAS Farewell & Safe Preview)
+// CC-18: Added UPLINK tab (EDDN / EDSM / Inara silent background uplink, Anti-Snipe Vault, GET API KEY links & live error display)
 
 function hexToRgba(hex, alpha) {
   const clean = String(hex || '#0b0f19').replace('#', '');
@@ -432,7 +433,7 @@ function buildMapVisualsSettingsHtml() {
           2D SYSTEM MAP STATION &amp; CARRIER ICONS
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
-          ${overlayToggle('showStations', 'ORBITAL STATIONS & OUTPOSTS', 'Coriolis, Orbis, Ocellus, Outposts & Megaships (EDSM + Live FSS)')}
+          ${overlayToggle('showStations', 'ORBITAL STATIONS & OUTPOSTS', 'Coriolis, Orbis, Ocellus, Outposts & Megaships (Archive + Live FSS)')}
           ${overlayToggle('showSurfacePorts', 'SURFACE PORTS & SETTLEMENTS', 'Planetary Ports & Odyssey Settlements on landable worlds')}
           ${overlayToggle('showCarriers', 'FLEET CARRIERS', 'Grouped carrier icons with count badge (FC ×N) per body/system')}
         </div>
@@ -447,6 +448,446 @@ function buildMapVisualsSettingsHtml() {
       </div>
     </div>
   `;
+}
+
+// =========================================================================
+// CC-18: SILENT BACKGROUND COMMUNITY DATA UPLINK (EDDN / EDSM / INARA)
+// =========================================================================
+
+let _edUplinkConfig = {
+  eddn: { enabled: true },
+  edsm: { enabled: false, commanderName: '', apiKey: '' },
+  inara: { enabled: false, commanderName: '', apiKey: '' },
+  antiSnipe: { enabled: true, mode: 'undiscovered' },
+  showTopbarDot: false
+};
+let _edUplinkStatus = null;
+let _edUplinkLoaded = false;
+let _edUplinkTestingCount = 0;
+const _edUplinkReveal = { edsm: false, inara: false };
+const _edUplinkTestFeedback = { eddn: null, edsm: null, inara: null };
+let _edUplinkVaultFeedback = '';
+
+function escapeUplinkHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function openUplinkExternalUrl(url) {
+  if (!url) return;
+  try {
+    if (window.edElectron && typeof window.edElectron.openExternal === 'function') {
+      window.edElectron.openExternal(url);
+      return;
+    }
+  } catch (_) {}
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+window.openUplinkExternalUrl = openUplinkExternalUrl;
+
+function isUserEditingUplinkInput() {
+  const active = document.activeElement;
+  if (!active || (active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA')) return false;
+  return !!active.closest('#uplinkSettingsPanel');
+}
+
+
+async function refreshUplinkStatus(forceRender = false) {
+  try {
+    const res = await fetch('/api/uplink/status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const json = await res.json();
+    if (!json || !json.ok) return;
+    if (json.config) _edUplinkConfig = json.config;
+    if (json.status) _edUplinkStatus = json.status;
+    _edUplinkLoaded = true;
+
+    const overlay = document.getElementById('settingsModalOverlay');
+    const modalOpen = overlay && overlay.style.display !== 'none';
+    if (forceRender && modalOpen && settingsActiveTab === 'uplink' && !isUserEditingUplinkInput() && _edUplinkTestingCount === 0) {
+      renderSettingsModalBody();
+    }
+  } catch (_) {}
+}
+window.refreshUplinkStatus = refreshUplinkStatus;
+
+async function saveUplinkConfigPatch(patch, renderAfter = true) {
+  try {
+    const res = await fetch('/api/uplink/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch || {})
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (json && json.ok) {
+      if (json.config) _edUplinkConfig = json.config;
+      if (json.status) _edUplinkStatus = json.status;
+      _edUplinkLoaded = true;
+      if (renderAfter && settingsActiveTab === 'uplink') {
+        renderSettingsModalBody();
+      }
+      return json;
+    }
+  } catch (_) {}
+  return null;
+}
+window.saveUplinkConfigPatch = saveUplinkConfigPatch;
+
+function toggleUplinkChannel(channel, checked) {
+  const patch = {};
+  if (channel === 'eddn') {
+    patch.eddn = { enabled: !!checked };
+  } else if (channel === 'edsm' || channel === 'inara') {
+    const cmdrEl = document.getElementById(`uplink_${channel}_cmdr`);
+    const keyEl = document.getElementById(`uplink_${channel}_key`);
+    patch[channel] = {
+      enabled: !!checked,
+      commanderName: cmdrEl ? cmdrEl.value.trim() : (_edUplinkConfig[channel]?.commanderName || ''),
+      apiKey: keyEl ? keyEl.value.trim() : (_edUplinkConfig[channel]?.apiKey || '')
+    };
+  }
+  saveUplinkConfigPatch(patch, true);
+}
+window.toggleUplinkChannel = toggleUplinkChannel;
+
+async function saveUplinkChannelCredentials(channel, silent = false) {
+  if (channel !== 'edsm' && channel !== 'inara') return;
+  const cmdrEl = document.getElementById(`uplink_${channel}_cmdr`);
+  const keyEl = document.getElementById(`uplink_${channel}_key`);
+  if (!cmdrEl || !keyEl) return;
+
+  const patch = {
+    [channel]: {
+      commanderName: cmdrEl.value.trim(),
+      apiKey: keyEl.value.trim()
+    }
+  };
+  const res = await saveUplinkConfigPatch(patch, false);
+  if (!silent && res && res.ok) {
+    _edUplinkTestFeedback[channel] = { ok: true, msg: 'Credentials saved' };
+    const fb = document.getElementById(`uplink_${channel}_feedback`);
+    if (fb) {
+      fb.style.color = 'var(--ed-green)';
+      fb.innerText = '✓ Credentials saved';
+    }
+  }
+}
+window.saveUplinkChannelCredentials = saveUplinkChannelCredentials;
+
+function toggleUplinkKeyReveal(channel) {
+  if (channel !== 'edsm' && channel !== 'inara') return;
+  const cmdrEl = document.getElementById(`uplink_${channel}_cmdr`);
+  const keyEl = document.getElementById(`uplink_${channel}_key`);
+  if (cmdrEl && _edUplinkConfig[channel]) _edUplinkConfig[channel].commanderName = cmdrEl.value;
+  if (keyEl && _edUplinkConfig[channel]) _edUplinkConfig[channel].apiKey = keyEl.value;
+  _edUplinkReveal[channel] = !_edUplinkReveal[channel];
+  renderSettingsModalBody();
+}
+window.toggleUplinkKeyReveal = toggleUplinkKeyReveal;
+
+async function testUplinkChannelConnection(channel) {
+  const payload = { channel };
+  if (channel === 'edsm' || channel === 'inara') {
+    const cmdrEl = document.getElementById(`uplink_${channel}_cmdr`);
+    const keyEl = document.getElementById(`uplink_${channel}_key`);
+    const cmdr = cmdrEl ? cmdrEl.value.trim() : (_edUplinkConfig[channel]?.commanderName || '');
+    const key = keyEl ? keyEl.value.trim() : (_edUplinkConfig[channel]?.apiKey || '');
+    payload.commanderName = cmdr;
+    payload.apiKey = key;
+    if (_edUplinkConfig[channel]) {
+      _edUplinkConfig[channel].commanderName = cmdr;
+      _edUplinkConfig[channel].apiKey = key;
+    }
+  }
+
+  _edUplinkTestingCount++;
+  _edUplinkTestFeedback[channel] = { ok: null, msg: 'Testing connection...' };
+
+  const fbEl = document.getElementById(`uplink_${channel}_feedback`);
+  if (fbEl) {
+    fbEl.style.color = 'var(--ed-highlight)';
+    fbEl.innerText = '⟳ Testing connection...';
+  }
+
+  try {
+    if (channel === 'edsm' || channel === 'inara') {
+      await saveUplinkConfigPatch({
+        [channel]: {
+          commanderName: payload.commanderName,
+          apiKey: payload.apiKey
+        }
+      }, false);
+    }
+
+    const res = await fetch('/api/uplink/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await res.json();
+    if (json && json.status) _edUplinkStatus = json.status;
+    _edUplinkTestFeedback[channel] = {
+      ok: !!json?.ok,
+      msg: json?.message || (json?.ok ? 'Connection verified' : 'Verification failed')
+    };
+  } catch (err) {
+    _edUplinkTestFeedback[channel] = { ok: false, msg: err.message || 'Request failed' };
+  } finally {
+    _edUplinkTestingCount = Math.max(0, _edUplinkTestingCount - 1);
+  }
+
+  if (settingsActiveTab === 'uplink') {
+    renderSettingsModalBody();
+  }
+}
+window.testUplinkChannelConnection = testUplinkChannelConnection;
+
+function setUplinkAntiSnipe(enabled, mode) {
+  const patch = {
+    antiSnipe: {
+      enabled: enabled !== undefined ? !!enabled : !!_edUplinkConfig.antiSnipe?.enabled,
+      mode: mode || _edUplinkConfig.antiSnipe?.mode || 'undiscovered'
+    }
+  };
+  saveUplinkConfigPatch(patch, true);
+}
+window.setUplinkAntiSnipe = setUplinkAntiSnipe;
+
+
+function confirmReleaseUplinkVault() {
+  const vCount = Number(_edUplinkStatus?.vault?.eventCount || 0);
+  const sCount = Number(_edUplinkStatus?.vault?.systemCount || 0);
+  if (vCount <= 0) return;
+
+  const doRelease = async () => {
+    try {
+      const res = await fetch('/api/uplink/release-vault', { method: 'POST' });
+      const json = await res.json();
+      if (json && json.ok) {
+        if (json.status) _edUplinkStatus = json.status;
+        _edUplinkVaultFeedback = `Released ${json.releasedSystems} system(s) (${json.releasedEvents} event(s)) to uplink queue.`;
+        if (settingsActiveTab === 'uplink') renderSettingsModalBody();
+      }
+    } catch (_) {}
+  };
+
+  const msg = `Release ${sCount} held system(s) (${vCount} scan event(s)) immediately to your active uplink channels before selling at Universal Cartographics / Vista Genomics?`;
+  if (typeof edConfirm === 'function') {
+    edConfirm(msg, doRelease);
+  } else if (window.confirm(msg)) {
+    doRelease();
+  }
+}
+window.confirmReleaseUplinkVault = confirmReleaseUplinkVault;
+
+function openUplinkSettingsTab() {
+  settingsActiveTab = 'uplink';
+  openSettingsModal();
+}
+window.openUplinkSettingsTab = openUplinkSettingsTab;
+
+function buildUplinkStatusBadge(chState) {
+  const map = {
+    off: { cls: 'info', label: 'OFF' },
+    idle: { cls: 'ok', label: 'IDLE' },
+    active: { cls: 'ok', label: 'ACTIVE' },
+    queued: { cls: 'warn', label: 'QUEUED' },
+    error: { cls: 'warn', label: 'RETRYING' },
+    key_error: { cls: 'danger', label: 'KEY ERROR' }
+  };
+  const item = map[chState] || map.off;
+  return `<span class="ed-badge ${item.cls}" style="font-size:9.5px; min-width:68px; text-align:center;">${item.label}</span>`;
+}
+
+function buildUplinkSettingsHtml() {
+  const cfg = _edUplinkConfig || {};
+  const st = _edUplinkStatus || {};
+  const chs = st.channels || {};
+  const detectedCmdr = st.commander || '';
+  const guardReason = st.guardReason || '';
+  const vault = st.vault || { systemCount: 0, eventCount: 0, organicCount: 0, systems: [] };
+  const antiOn = cfg.antiSnipe?.enabled !== false;
+  const antiMode = cfg.antiSnipe?.mode === 'all' ? 'all' : 'undiscovered';
+
+  const renderFeedback = (ch) => {
+    const fb = _edUplinkTestFeedback[ch];
+    const rtErr = String(chs[ch]?.lastError || '').trim();
+    const parts = [];
+
+    if (fb && fb.msg) {
+      const col = fb.ok === true ? 'var(--ed-green)' : (fb.ok === false ? 'var(--ed-red)' : 'var(--ed-highlight)');
+      const icon = fb.ok === true ? '✓ ' : (fb.ok === false ? '✕ ' : '⟳ ');
+      parts.push(`<div id="uplink_${ch}_feedback" style="font-family:monospace; font-size:10.5px; color:${col}; margin-top:5px;">${icon}${escapeUplinkHtml(fb.msg)}</div>`);
+    } else {
+      parts.push(`<div id="uplink_${ch}_feedback" style="font-family:monospace; font-size:10.5px; color:#7789a0; margin-top:5px;"></div>`);
+    }
+
+    if (rtErr && cfg[ch]?.enabled && (!fb || !fb.msg || !fb.msg.includes(rtErr))) {
+      const isKeyErr = chs[ch]?.state === 'key_error';
+      parts.push(`<div style="font-family:monospace; font-size:10.5px; color:${isKeyErr ? 'var(--ed-red)' : 'var(--ed-warning)'}; margin-top:3px;">⚠ Upload status: ${escapeUplinkHtml(rtErr)}</div>`);
+    }
+
+    return parts.join('');
+  };
+
+  const renderCredChannel = (ch, title, sub, keyPlaceholder, keyUrl, keyHint) => {
+    const enabled = !!cfg[ch]?.enabled;
+    const chInfo = chs[ch] || { state: 'off', sent: 0, queued: 0 };
+    const cmdrVal = cfg[ch]?.commanderName || detectedCmdr || '';
+    const keyVal = cfg[ch]?.apiKey || '';
+    const revealed = !!_edUplinkReveal[ch];
+
+    return `
+      <div style="padding:10px 12px; background:rgba(0,0,0,0.42); border:1px solid ${enabled ? 'var(--ed-highlight)' : 'var(--ed-border)'};">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+          <label style="display:flex; align-items:center; gap:9px; cursor:pointer;">
+            <input type="checkbox" ${enabled ? 'checked' : ''} onchange="toggleUplinkChannel('${ch}', this.checked)">
+            <div>
+              <div style="font-family:monospace; font-size:12px; font-weight:bold; color:#fff; letter-spacing:0.8px;">${title}</div>
+              <div style="font-size:10px; color:#8fa3bc;">${sub}</div>
+            </div>
+          </label>
+          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+            <span style="font-family:monospace; font-size:10.5px; color:#9bb0c9;">Sent: <b style="color:#fff;">${Number(chInfo.sent || 0)}</b>${chInfo.queued > 0 ? ` · <span style="color:var(--ed-warning);">Queued: ${chInfo.queued}</span>` : ''}</span>
+            ${buildUplinkStatusBadge(chInfo.state)}
+            <button type="button" class="btn btn-outline btn-small" onclick="openUplinkExternalUrl('${keyUrl}')" title="${escapeUplinkHtml(keyHint)}">GET API KEY ↗</button>
+            <button type="button" class="btn btn-outline btn-small" onclick="testUplinkChannelConnection('${ch}')">TEST</button>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1.6fr auto; gap:8px; align-items:center;">
+          <input id="uplink_${ch}_cmdr" type="text" value="${escapeUplinkHtml(cmdrVal)}" placeholder="Commander Name"
+            onblur="saveUplinkChannelCredentials('${ch}', true)"
+            style="width:100%; box-sizing:border-box; padding:6px 8px; background:rgba(6,10,18,0.88); border:1px solid var(--ed-border); color:#eef6ff; font-family:monospace; font-size:11px;">
+          <div style="display:flex; gap:5px; align-items:center;">
+            <input id="uplink_${ch}_key" type="${revealed ? 'text' : 'password'}" value="${escapeUplinkHtml(keyVal)}" placeholder="${keyPlaceholder}"
+              onblur="saveUplinkChannelCredentials('${ch}', true)"
+              style="flex:1; min-width:0; box-sizing:border-box; padding:6px 8px; background:rgba(6,10,18,0.88); border:1px solid var(--ed-border); color:#eef6ff; font-family:monospace; font-size:11px;">
+            <button type="button" class="btn btn-outline btn-small" onclick="toggleUplinkKeyReveal('${ch}')" title="${revealed ? 'Hide API Key' : 'Show API Key'}" style="padding:5px 8px;">${revealed ? 'HIDE' : 'SHOW'}</button>
+          </div>
+          <button type="button" class="btn btn-outline btn-small" onclick="saveUplinkChannelCredentials('${ch}', false)">SAVE</button>
+        </div>
+        <div style="font-family:monospace; font-size:9.5px; color:#7789a0; margin-top:4px;">${escapeUplinkHtml(keyHint)}</div>
+        ${renderFeedback(ch)}
+      </div>
+    `;
+  };
+
+  const eddnInfo = chs.eddn || { state: 'off', sent: 0, queued: 0 };
+
+  const modeBtn = (id, label, sub) => {
+    const act = antiMode === id;
+    return `
+      <button type="button" onclick="setUplinkAntiSnipe(true, '${id}')" style="flex:1; min-width:170px; text-align:left; padding:8px 10px; font-family:monospace; cursor:pointer; background:${act ? 'color-mix(in srgb, var(--ed-orange) 18%, rgba(8,14,24,0.92))' : 'rgba(0,0,0,0.45)'}; border:1px solid ${act ? 'var(--ed-orange)' : 'var(--ed-border)'}; color:${act ? '#fff' : '#b7c4d4'}; opacity:${antiOn ? '1' : '0.55'};">
+        <div style="font-size:11px; font-weight:bold; letter-spacing:0.8px; color:${act ? 'var(--ed-orange)' : '#eef4fc'};">${label}</div>
+        <div style="font-size:10px; color:#8fa3bc; margin-top:2px;">${sub}</div>
+      </button>
+    `;
+  };
+
+  return `
+    <div id="uplinkSettingsPanel" style="display:flex; flex-direction:column; gap:12px;">
+      ${guardReason ? `
+        <div style="padding:8px 12px; background:rgba(255,204,0,0.12); border:1px solid var(--ed-warning); font-family:monospace; font-size:11px; color:var(--ed-warning);">
+          ⚠ UPLOAD GUARD ACTIVE: Detected <b>${escapeUplinkHtml(guardReason)}</b> session — live uploads are automatically suspended to protect community databases.
+        </div>
+      ` : ''}
+
+      <!-- SECTION 1: SILENT BACKGROUND CHANNELS -->
+      <div style="padding:12px; background:rgba(0,0,0,0.45); border:1px solid var(--ed-border); display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div class="settings-section-label" style="margin:0; color:var(--ed-highlight);">
+            BACKGROUND DATA UPLINK CHANNELS (LIVE-ONLY)
+          </div>
+          <span style="font-family:monospace; font-size:10px; color:#8fa3bc;">
+            ${detectedCmdr ? `Active CMDR: <b style="color:#eef6ff;">${escapeUplinkHtml(detectedCmdr)}</b>` : 'Waiting for live Journal...'}
+          </span>
+        </div>
+
+        <!-- EDDN ROW -->
+        <div style="padding:10px 12px; background:rgba(0,0,0,0.42); border:1px solid ${cfg.eddn?.enabled ? 'var(--ed-highlight)' : 'var(--ed-border)'};">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <label style="display:flex; align-items:center; gap:9px; cursor:pointer;">
+              <input type="checkbox" ${cfg.eddn?.enabled ? 'checked' : ''} onchange="toggleUplinkChannel('eddn', this.checked)">
+              <div>
+                <div style="font-family:monospace; font-size:12px; font-weight:bold; color:#fff; letter-spacing:0.8px;">EDDN <span style="font-size:10px; color:var(--ed-green); font-weight:normal;">(RECOMMENDED · NO API KEY)</span></div>
+                <div style="font-size:10px; color:#8fa3bc;">Enabled by default to contribute scans, signals, Codex, stations &amp; markets back to shared galactic archives (protected by Anti-Snipe below).</div>
+              </div>
+            </label>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span style="font-family:monospace; font-size:10.5px; color:#9bb0c9;">Sent: <b style="color:#fff;">${Number(eddnInfo.sent || 0)}</b>${eddnInfo.queued > 0 ? ` · <span style="color:var(--ed-warning);">Queued: ${eddnInfo.queued}</span>` : ''}</span>
+              ${buildUplinkStatusBadge(eddnInfo.state)}
+              <button type="button" class="btn btn-outline btn-small" onclick="testUplinkChannelConnection('eddn')">TEST</button>
+            </div>
+          </div>
+          ${renderFeedback('eddn')}
+        </div>
+
+        ${renderCredChannel(
+          'edsm',
+          'EDSM',
+          'Syncs flight logs, star map visits, exploration scans & commander progress.',
+          'EDSM API Key',
+          'https://www.edsm.net/en/settings/api',
+          'Where to find: edsm.net → Top-right Account Menu → API Key'
+        )}
+        ${renderCredChannel(
+          'inara',
+          'INARA',
+          'Batched every 60s: credits, ranks, reputation, PP2.0, materials, fleet & travel.',
+          'Inara API Key',
+          'https://inara.cz/elite/cmdr-settings-api/',
+          'Where to find: inara.cz → COMMANDER → Settings → Inara API (note: requires Inara app approval for ED Command Center)'
+        )}
+      </div>
+
+      <!-- SECTION 2: ANTI-SNIPE EXPLORATION PROTECTION -->
+      <div style="padding:12px; background:rgba(0,0,0,0.45); border:1px solid var(--ed-border);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+          <label style="display:flex; align-items:center; gap:9px; cursor:pointer;">
+            <input type="checkbox" ${antiOn ? 'checked' : ''} onchange="setUplinkAntiSnipe(this.checked)">
+            <div>
+              <div class="settings-section-label" style="margin:0; color:var(--ed-orange);">HOLD EXPLORATION DATA UNTIL SOLD (ANTI-SNIPE VAULT)</div>
+              <div style="font-size:10px; color:#8fa3bc; margin-top:2px;">Stores deep-space scans locally on disk and automatically transmits them once sold at Universal Cartographics or Vista Genomics.</div>
+            </div>
+          </label>
+        </div>
+
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          ${modeBtn('undiscovered', 'UNDISCOVERED ONLY (DEFAULT)', 'Holds scans in unpopulated / newly discovered systems & exobiology until sold.')}
+          ${modeBtn('all', 'ALL EXPLORATION', 'Holds all system, body, FSS, SAA, Codex & organic scans until sold.')}
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 10px; background:rgba(0,0,0,0.38); border:1px solid rgba(140,172,208,0.18);">
+          <div style="font-family:monospace; font-size:11px; color:#c8d8eb;">
+            VAULT: <b style="color:${vault.eventCount > 0 ? 'var(--ed-warning)' : 'var(--ed-green)'};">${Number(vault.systemCount || 0)} SYSTEM(S) HELD (${Number(vault.eventCount || 0)} EVENTS)</b>
+            ${vault.organicCount > 0 ? `<span style="color:#8fa3bc;"> · ${vault.organicCount} organic</span>` : ''}
+          </div>
+          <button type="button" class="btn btn-outline btn-small" ${vault.eventCount > 0 ? '' : 'disabled style="opacity:0.45; cursor:default;"'} onclick="confirmReleaseUplinkVault()">RELEASE ALL</button>
+        </div>
+        ${_edUplinkVaultFeedback ? `<div style="font-family:monospace; font-size:10px; color:var(--ed-green); margin-top:6px;">✓ ${escapeUplinkHtml(_edUplinkVaultFeedback)}</div>` : ''}
+      </div>
+
+      <!-- SECTION 3: PRIVACY NOTE -->
+      <div style='padding:8px 12px; background:rgba(0,0,0,0.35); border:1px solid var(--ed-border); display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; font-family:monospace; font-size:10px; color:#7789a0;'>
+        <span>Runs silently in the background - no extra cockpit icons.</span>
+        <span>Keys stay local &amp; are redacted in Debug Logs</span>
+      </div>
+    </div>
+  `;
+}
+
+if (!window._edUplinkPollerStarted) {
+  window._edUplinkPollerStarted = true;
+  document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(() => refreshUplinkStatus(false), 1200);
+    setInterval(() => refreshUplinkStatus(false), 15000);
+  });
 }
 
 let edSettings = loadSettings();
@@ -584,7 +1025,7 @@ function buildSystemSettingsHtml() {
           </div>
         </div>
         <div style="font-family:monospace; font-size:11px; color:#9bb0c9; line-height:1.45;">
-          Downloads a privacy-sanitized diagnostic report (<b>.txt</b>) containing app version, updater state, cache counts, COVAS voice config, telemetry flags, and recent errors. Windows usernames, local file paths, Commander name, and personal bookmarks/notes are automatically excluded.
+          Downloads a privacy-sanitized diagnostic report (<b>.txt</b>) containing app version, updater state, cache counts, COVAS voice config, telemetry flags, and recent errors. Windows usernames, local file paths, Commander name, API keys, and personal bookmarks/notes are automatically excluded.
         </div>
       </div>
       <div style="padding:12px; background:rgba(0,0,0,0.45); border:1px solid var(--ed-border);">
@@ -703,7 +1144,13 @@ function setSettingsTab(tab) {
   window._edCommsSettingsTabActive = false;
   window._edImmersionTabActive = false;
   settingsActiveTab = tab;
+  if (tab === 'uplink') {
+    _edUplinkVaultFeedback = '';
+  }
   renderSettingsModalBody();
+  if (tab === 'uplink') {
+    refreshUplinkStatus(true);
+  }
 }
 
 function setThemeFilter(filter) {
@@ -726,6 +1173,9 @@ function openSettingsModal() {
   }
   overlay.style.display = 'flex';
   renderSettingsModalBody();
+  if (settingsActiveTab === 'uplink') {
+    refreshUplinkStatus(true);
+  }
 }
 
 function closeSettingsModal() {
@@ -869,6 +1319,8 @@ function renderSettingsModalBody() {
     `;
   } else if (settingsActiveTab === 'map') {
     bodyHtml = buildMapVisualsSettingsHtml();
+  } else if (settingsActiveTab === 'uplink') {
+    bodyHtml = buildUplinkSettingsHtml();
   } else if (settingsActiveTab === 'system') {
     bodyHtml = buildSystemSettingsHtml();
     setTimeout(refreshSystemSettingsSetupInfo, 20);
@@ -888,6 +1340,7 @@ function renderSettingsModalBody() {
             <button class="btn ${settingsActiveTab === 'themes' ? '' : 'btn-outline'} btn-small" data-settings-tab="themes" onclick="setSettingsTab('themes')">THEMES</button>
             <button class="btn ${settingsActiveTab === 'map' ? '' : 'btn-outline'} btn-small" data-settings-tab="map" onclick="setSettingsTab('map')">MAP VISUALS</button>
             <button class="btn ${settingsActiveTab === 'covas' ? '' : 'btn-outline'} btn-small" data-settings-tab="covas" onclick="setSettingsTab('covas')">COVAS VOICE</button>
+            <button class="btn ${settingsActiveTab === 'uplink' ? '' : 'btn-outline'} btn-small" data-settings-tab="uplink" onclick="setSettingsTab('uplink')">UPLINK</button>
             <button class="btn ${settingsActiveTab === 'system' ? '' : 'btn-outline'} btn-small" data-settings-tab="system" onclick="setSettingsTab('system')">SYSTEM</button>
           </div>
         </div>
@@ -905,8 +1358,8 @@ window._edClientDebugErrors = window._edClientDebugErrors || [];
 
 function edSanitizeDebugText(raw) {
   let s = String(raw ?? '');
-  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, "<USERPROFILE>");
-  s = s.replace(/file:\/\/\/[^\s"')]+/gi, "<LOCAL_FILE>");
+  s = s.replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, '<USERPROFILE>');
+  s = s.replace(/file:\/\/\/[^\s"')]+/gi, '<LOCAL_FILE>');
   return s;
 }
 
@@ -918,38 +1371,38 @@ if (!window._edClientDebugHooked) {
         ts: new Date().toISOString(),
         kind,
         message: edSanitizeDebugText(msg).slice(0, 500),
-        source: edSanitizeDebugText(src || "").slice(0, 180)
+        source: edSanitizeDebugText(src || '').slice(0, 180)
       });
       if (window._edClientDebugErrors.length > 40) window._edClientDebugErrors.shift();
-      const badge = document.getElementById("sysDebugErrBadge");
+      const badge = document.getElementById('sysDebugErrBadge');
       if (badge) {
         const n = window._edClientDebugErrors.length;
-        badge.className = `ed-badge ${n > 0 ? "warn" : "ok"}`;
+        badge.className = `ed-badge ${n > 0 ? 'warn' : 'ok'}`;
         badge.innerText = `${n} CLIENT ERR`;
       }
     } catch (e) {}
   };
-  window.addEventListener("error", (ev) => {
-    const loc = ev && ev.filename ? `${ev.filename}:${ev.lineno || 0}:${ev.colno || 0}` : "";
-    recordClientErr("ERROR", ev && ev.message ? ev.message : "Script error", loc);
+  window.addEventListener('error', (ev) => {
+    const loc = ev && ev.filename ? `${ev.filename}:${ev.lineno || 0}:${ev.colno || 0}` : '';
+    recordClientErr('ERROR', ev && ev.message ? ev.message : 'Script error', loc);
   });
-  window.addEventListener("unhandledrejection", (ev) => {
-    const r = ev ? ev.reason : "";
-    const msg = r instanceof Error ? (r.stack || r.message) : String(r || "Unhandled promise rejection");
-    recordClientErr("PROMISE", msg, "");
+  window.addEventListener('unhandledrejection', (ev) => {
+    const r = ev ? ev.reason : '';
+    const msg = r instanceof Error ? (r.stack || r.message) : String(r || 'Unhandled promise rejection');
+    recordClientErr('PROMISE', msg, '');
   });
 }
 
 async function exportCommandCenterDebugLog(btnEl) {
-  const origText = btnEl ? btnEl.innerText : "";
+  const origText = btnEl ? btnEl.innerText : '';
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.innerText = "⟳ GENERATING...";
+    btnEl.innerText = '⟳ GENERATING...';
   }
   try {
-    let backendReport = { ok: false, error: "Backend report unavailable" };
+    let backendReport = { ok: false, error: 'Backend report unavailable' };
     try {
-      const res = await fetch("/api/debug/report", { cache: "no-store" });
+      const res = await fetch('/api/debug/report', { cache: 'no-store' });
       if (res.ok) backendReport = await res.json();
       else backendReport = { ok: false, httpStatus: res.status };
     } catch (fetchErr) {
@@ -961,23 +1414,23 @@ async function exportCommandCenterDebugLog(btnEl) {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
         if (!k || !/^ed_/i.test(k)) continue;
-        const v = localStorage.getItem(k) || "";
+        const v = localStorage.getItem(k) || '';
         storageSummary[k] = `${v.length} chars`;
       }
     } catch (e) {}
 
     let covasInfo = null;
     try {
-      const rawC = JSON.parse(localStorage.getItem("ed_covas_v2") || "null");
-      if (rawC && typeof rawC === "object") {
+      const rawC = JSON.parse(localStorage.getItem('ed_covas_v2') || 'null');
+      if (rawC && typeof rawC === 'object') {
         const evObj = rawC.events || {};
         covasInfo = {
           enabled: rawC.enabled !== false,
-          voiceName: rawC.voiceName || "(default)",
+          voiceName: rawC.voiceName || '(default)',
           rate: rawC.rate ?? 1.02,
           pitch: rawC.pitch ?? 1.0,
           volume: rawC.volume ?? 0.9,
-          activeProfile: rawC.activeProfile || "default",
+          activeProfile: rawC.activeProfile || 'default',
           includeCodexLore: rawC.includeCodexLore !== false,
           armedTriggers: Object.values(evObj).filter(Boolean).length,
           totalTriggers: Object.keys(evObj).length
@@ -988,11 +1441,11 @@ async function exportCommandCenterDebugLog(btnEl) {
     const clientReport = {
       exportedAt: new Date().toISOString(),
       viewport: `${window.innerWidth}x${window.innerHeight}`,
-      screen: window.screen ? `${window.screen.width}x${window.screen.height}` : "unknown",
+      screen: window.screen ? `${window.screen.width}x${window.screen.height}` : 'unknown',
       devicePixelRatio: Number(window.devicePixelRatio || 1),
-      activeView: window.currentActiveView || "unknown",
-      explorerMode: window.explorerMainMode || "live",
-      activeFlightMode: (() => { try { return localStorage.getItem("ed_dash_active_flight_mode") || "default"; } catch (e) { return "default"; } })(),
+      activeView: window.currentActiveView || 'unknown',
+      explorerMode: window.explorerMainMode || 'live',
+      activeFlightMode: (() => { try { return localStorage.getItem('ed_dash_active_flight_mode') || 'default'; } catch (e) { return 'default'; } })(),
       theme: `${edSettings.theme}/${edSettings.subtheme}`,
       bgPattern: edSettings.bgPattern,
       shutdownMode: edSettings.shutdownMode,
@@ -1002,26 +1455,26 @@ async function exportCommandCenterDebugLog(btnEl) {
     };
 
     const lines = [
-      "============================================================",
-      " ELITE DANGEROUS COMMAND CENTER — SANITIZED DEBUG REPORT",
-      "============================================================",
+      '============================================================',
+      ' ELITE DANGEROUS COMMAND CENTER — SANITIZED DEBUG REPORT',
+      '============================================================',
       `Generated: ${new Date().toISOString()}`,
-      `App Version: ${backendReport?.app?.version || "unknown"} (${backendReport?.app?.mode || "unknown"})`,
-      "Privacy: Windows usernames, local paths, CMDR name & notes omitted.",
-      "",
-      "--- BACKEND & TELEMETRY DIAGNOSTICS ---",
+      `App Version: ${backendReport?.app?.version || 'unknown'} (${backendReport?.app?.mode || 'unknown'})`,
+      'Privacy: Windows usernames, local paths, CMDR name, API keys & notes omitted.',
+      '',
+      '--- BACKEND & TELEMETRY DIAGNOSTICS ---',
       JSON.stringify(backendReport, null, 2),
-      "",
-      "--- FRONTEND & CLIENT DIAGNOSTICS ---",
+      '',
+      '--- FRONTEND & CLIENT DIAGNOSTICS ---',
       JSON.stringify(clientReport, null, 2),
-      ""
+      ''
     ];
 
-    const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
     const fileName = `EDCC-Debug-Log-${stamp}.txt`;
-    const blob = new Blob([lines.join("\r\n")], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
+    const a = document.createElement('a');
     a.href = url;
     a.download = fileName;
     document.body.appendChild(a);
@@ -1030,13 +1483,13 @@ async function exportCommandCenterDebugLog(btnEl) {
     setTimeout(() => URL.revokeObjectURL(url), 1500);
 
     if (btnEl) {
-      btnEl.innerText = "✓ EXPORTED";
+      btnEl.innerText = '✓ EXPORTED';
       setTimeout(() => { btnEl.disabled = false; btnEl.innerText = origText; }, 2200);
     }
   } catch (err) {
-    console.error("[DEBUG EXPORT] Failed:", err);
+    console.error('[DEBUG EXPORT] Failed:', err);
     if (btnEl) {
-      btnEl.innerText = "✕ EXPORT FAILED";
+      btnEl.innerText = '✕ EXPORT FAILED';
       setTimeout(() => { btnEl.disabled = false; btnEl.innerText = origText; }, 2200);
     }
   }

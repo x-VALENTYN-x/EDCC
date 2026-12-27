@@ -2,6 +2,7 @@
 // Live Journal Parser, Law & Disorder Aggregator, Active Missions + Massacre Stack Tracker,
 // Passenger Manifest + Fitted Cabin Capacities, Docking Context, Ship/Fighter Hull Tracking & /api/telemetry Builder
 // BUG-038: Strict Own-SLF / Own-Mothership Detection, Stale Target Bounty Isolation, Clean LegalStatus Separation & Crew Tracking
+// CC-18: Live Journal Snapshot Listener Hook for Silent Background Uplink Service (EDDN / EDSM / Inara)
 
 const fs = require('fs');
 const path = require('path');
@@ -474,6 +475,15 @@ function doesKillMatchLockedTarget(target, ev) {
   return false;
 }
 
+// CC-18: Live journal snapshot listeners (fed silently whenever latest journal updates)
+const liveJournalListeners = new Set();
+
+function registerLiveJournalListener(fn) {
+  if (typeof fn === 'function') {
+    liveJournalListeners.add(fn);
+  }
+}
+
 let journalCache = {
   fileName: '',
   mtimeMs: 0,
@@ -707,6 +717,15 @@ function parseJournalState() {
   ]);
 
   const lines = fs.readFileSync(latest.full, 'utf8').split(/\r?\n/);
+
+  // CC-18: Forward latest journal snapshot silently to registered live listeners (e.g. uplink_service)
+  if (liveJournalListeners.size > 0) {
+    liveJournalListeners.forEach(fn => {
+      try {
+        fn({ fileName: latest.name, fullPath: latest.full, lines });
+      } catch (listenerErr) {}
+    });
+  }
 
   const liveSignalsMap = new Map();
   const expDirty = ingestExplorerEventsFromLines(lines, liveSignalsMap);
@@ -1128,8 +1147,8 @@ function parseJournalState() {
           const rec = {
             name: ev.Engineer,
             progress: ev.Progress || 'Known',
-            rank: Number(ev.Rank || 0),
-            rankProgress: Number(ev.RankProgress || 0)
+            rank: Number(e.Rank || 0),
+            rankProgress: Number(e.RankProgress || 0)
           };
           if (idx >= 0) state.engineers[idx] = rec;
           else state.engineers.push(rec);
@@ -2426,5 +2445,6 @@ function buildTelemetryPayload() {
 module.exports = {
   parseJournalState,
   buildTelemetryPayload,
-  invalidateJournalCache
+  invalidateJournalCache,
+  registerLiveJournalListener
 };
