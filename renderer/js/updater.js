@@ -7,7 +7,7 @@
 
   let updaterState = {
     status: 'idle',
-    currentVersion: '0.9.0-beta.3',
+    currentVersion: '0.9.0-beta.4',
     latestVersion: '',
     releaseName: '',
     releaseNotes: '',

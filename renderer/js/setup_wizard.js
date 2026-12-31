@@ -21,7 +21,7 @@
     userDataDir: '',
     storageMode: 'LOCAL_USERDATA',
     isElectron: false,
-    version: '0.9.0-beta.3',
+    version: '0.9.0-beta.4',
     browsing: false,
     verifying: false,
     saving: false,
@@ -923,7 +923,7 @@
     wizardState.userDataDir = json.userDataDir || '';
     wizardState.storageMode = json.storageMode || 'LOCAL_USERDATA';
     wizardState.isElectron = !!json.isElectron;
-    wizardState.version = json.version || '0.9.0-beta.3';
+    wizardState.version = json.version || '0.9.0-beta.4';
   }
 
   async function checkFirstRunSetupBeforeBoot(proceedToBootFn) {
