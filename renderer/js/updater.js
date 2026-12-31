@@ -7,7 +7,7 @@
 
   let updaterState = {
     status: 'idle',
-    currentVersion: '0.9.0-alpha.1',
+    currentVersion: '0.9.0-beta.3',
     latestVersion: '',
     releaseName: '',
     releaseNotes: '',
@@ -49,6 +49,115 @@
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function formatReleaseNotesHtml(rawNotes) {
+    const raw = String(rawNotes || '').trim();
+    if (!raw) {
+      return '<p style="color:#8fa3bc; font-style:italic; margin:0;">No release notes published for this build.</p>';
+    }
+  
+    const isHtml = /<(?:h[1-6]|p|ul|ol|li|br|div|strong|b|em|i|code|pre|a|hr)\b[^>]*>/i.test(raw);
+    if (isHtml && typeof DOMParser === 'function') {
+      try {
+        const doc = new DOMParser().parseFromString(raw, 'text/html');
+        const walk = (node) => {
+          if (!node) return '';
+          if (node.nodeType === 3) return updEsc(node.nodeValue || '');
+          if (node.nodeType !== 1) return '';
+          const tag = String(node.tagName || '').toUpperCase();
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED') return '';
+          if (tag === 'BR') return '<br>';
+          if (tag === 'HR') return '<hr>';
+  
+          const inner = Array.from(node.childNodes).map(walk).join('');
+          if (/^H[1-6]$/.test(tag)) return inner.trim() ? `<h3>${inner}</h3>` : '';
+          if (tag === 'P' || tag === 'DIV') return inner.trim() ? `<p>${inner}</p>` : '';
+          if (tag === 'UL') return inner.trim() ? `<ul>${inner}</ul>` : '';
+          if (tag === 'OL') return inner.trim() ? `<ol>${inner}</ol>` : '';
+          if (tag === 'LI') return inner.trim() ? `<li>${inner}</li>` : '';
+          if (tag === 'STRONG' || tag === 'B') return `<strong>${inner}</strong>`;
+          if (tag === 'EM' || tag === 'I') return `<em>${inner}</em>`;
+          if (tag === 'CODE') return `<code>${inner}</code>`;
+          if (tag === 'PRE') return `<pre>${inner}</pre>`;
+          if (tag === 'A') {
+            const href = String(node.getAttribute('href') || '').trim();
+            if (/^https?:\/\//i.test(href)) {
+              return `<a href="#" onclick="event.preventDefault(); window.openEdExternalUrl('${updEsc(href)}')">${inner || updEsc(href)}</a>`;
+            }
+            return inner;
+          }
+          return inner;
+        };
+        const out = Array.from(doc.body.childNodes).map(walk).join('').trim();
+        if (out) return out;
+      } catch (e) {}
+    }
+  
+    // Markdown fallback (GitHub Releases API body)
+    const fmtInline = (txt) => {
+      let s = updEsc(txt);
+      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+      s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="#" onclick="event.preventDefault(); window.openEdExternalUrl(\'$2\')">$1</a>');
+      return s;
+    };
+  
+    const lines = raw.split(/\r?\n/);
+    const parts = [];
+    let listType = '';
+    const closeList = () => {
+      if (listType) {
+        parts.push(`</${listType}>`);
+        listType = '';
+      }
+    };
+  
+    lines.forEach((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) {
+        closeList();
+        return;
+      }
+      const hMatch = line.match(/^#{1,6}\s+(.+)$/);
+      if (hMatch) {
+        closeList();
+        parts.push(`<h3>${fmtInline(hMatch[1])}</h3>`);
+        return;
+      }
+      if (/^([-*_])\1{2,}$/.test(line)) {
+        closeList();
+        parts.push('<hr>');
+        return;
+      }
+      const ulMatch = line.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        if (listType !== 'ul') {
+          closeList();
+          listType = 'ul';
+          parts.push('<ul>');
+        }
+        parts.push(`<li>${fmtInline(ulMatch[1])}</li>`);
+        return;
+      }
+      const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+      if (olMatch) {
+        if (listType !== 'ol') {
+          closeList();
+          listType = 'ol';
+          parts.push('<ol>');
+        }
+        parts.push(`<li>${fmtInline(olMatch[1])}</li>`);
+        return;
+      }
+      closeList();
+      parts.push(`<p>${fmtInline(line)}</p>`);
+    });
+    closeList();
+  
+    return parts.join('') || `<p>${updEsc(raw)}</p>`;
+  }
+
   function injectUpdaterStyles() {
     if (document.getElementById('edUpdaterStyles')) return;
     const st = document.createElement('style');
@@ -79,17 +188,51 @@
         50% { box-shadow: 0 0 10px rgba(0, 255, 102, 0.45); }
       }
       .ed-upd-notes {
-        max-height: 220px;
+        max-height: 280px;
         overflow-y: auto;
-        padding: 10px 12px;
-        background: rgba(0, 0, 0, 0.52);
-        border: 1px solid rgba(140, 172, 208, 0.22);
+        padding: 11px 14px;
+        background: rgba(0, 0, 0, 0.54);
+        border: 1px solid rgba(140, 172, 208, 0.24);
         font-family: monospace;
-        font-size: 11px;
-        line-height: 1.5;
+        font-size: 11.5px;
+        line-height: 1.55;
         color: #cfe0f2;
-        white-space: pre-wrap;
         word-break: break-word;
+      }
+      .ed-upd-notes h3 {
+        margin: 10px 0 5px 0;
+        padding-bottom: 3px;
+        border-bottom: 1px dashed rgba(0, 209, 255, 0.28);
+        color: var(--ed-orange, #ff7100);
+        font-size: 12px;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+      }
+      .ed-upd-notes h3:first-child { margin-top: 0; }
+      .ed-upd-notes p { margin: 0 0 7px 0; }
+      .ed-upd-notes p:last-child { margin-bottom: 0; }
+      .ed-upd-notes ul, .ed-upd-notes ol {
+        margin: 3px 0 9px 0;
+        padding-left: 18px;
+      }
+      .ed-upd-notes li { margin-bottom: 4px; }
+      .ed-upd-notes li::marker { color: var(--ed-highlight, #00d1ff); }
+      .ed-upd-notes strong { color: #ffffff; }
+      .ed-upd-notes code {
+        padding: 1px 4px;
+        background: rgba(0, 209, 255, 0.12);
+        border: 1px solid rgba(0, 209, 255, 0.28);
+        color: var(--ed-highlight, #00d1ff);
+        font-size: 10.5px;
+      }
+      .ed-upd-notes hr {
+        border: 0;
+        border-top: 1px dashed rgba(140, 172, 208, 0.25);
+        margin: 9px 0;
+      }
+      .ed-upd-notes a {
+        color: var(--ed-highlight, #00d1ff);
+        text-decoration: underline;
       }
     `;
     document.head.appendChild(st);
@@ -308,7 +451,7 @@
       : '';
 
     ov.innerHTML = `
-      <div class="card" style="width:min(560px, 92vw); margin:0; background:rgba(9,14,24,0.97); border:1px solid var(--ed-orange); pointer-events:auto; font-family:monospace;">
+      <div class="card" style="width:min(610px, 92vw); margin:0; background:rgba(9,14,24,0.97); border:1px solid var(--ed-orange); pointer-events:auto; font-family:monospace;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; border-bottom:1px solid var(--ed-orange); padding-bottom:10px; margin-bottom:12px;">
           <div style="display:flex; align-items:center; gap:9px; flex-wrap:wrap;">
             <h2 style="margin:0; font-size:15px; letter-spacing:2px; color:var(--ed-orange);">↑ COMMAND CENTER UPDATE</h2>
@@ -338,7 +481,7 @@
             <div style="font-size:10px; color:var(--ed-highlight); letter-spacing:1.2px; font-weight:bold; margin-bottom:5px;">
               RELEASE NOTES — ${updEsc(st.releaseName || ('v' + st.latestVersion))}
             </div>
-            <div class="ed-upd-notes">${updEsc(notesText)}</div>
+            <div class="ed-upd-notes">${formatReleaseNotesHtml(notesText)}</div>
           </div>
         ` : ''}
 

@@ -54,7 +54,6 @@ const SMART_PANEL_PROFILES = {
     panelStatus: { type: 'compact', weightH: 1.06, weightW: 0.96, priority: 1 },
     panelVariometer: { type: 'compact', weightH: 0.90, weightW: 0.94, priority: 2 },
     panelLaw: { type: 'compact', weightH: 0.84, weightW: 0.94, priority: 3 },
-    panelMiniSession: { type: 'compact', weightH: 0.76, weightW: 0.92, priority: 4 },
     panelNav: { type: 'tall', weightH: 1.38, weightW: 1.05, priority: 5, heroRank: 2 },
     panelMiniExplorer: { type: 'wide', weightH: 1.28, weightW: 1.34, priority: 6, heroRank: 1 },
     panelOrrery: { type: 'wide', weightH: 1.26, weightW: 1.34, priority: 7, heroRank: 1 },
@@ -65,6 +64,7 @@ const SMART_PANEL_PROFILES = {
     panelMiniHge: { type: 'wide', weightH: 0.92, weightW: 1.08, priority: 12, heroRank: 6 },
     panelMining: { type: 'wide', weightH: 1.12, weightW: 1.18, priority: 13, heroRank: 4 },
     panelHauling: { type: 'wide', weightH: 1.08, weightW: 1.16, priority: 13.5, heroRank: 4 },
+    panelTradeRoute: { type: 'wide', weightH: 1.08, weightW: 1.14, priority: 13.8, heroRank: 4 },
     panelMissions: { type: 'wide', weightH: 1.16, weightW: 1.24, priority: 14, heroRank: 3 },
     panelPassengers: { type: 'wide', weightH: 1.08, weightW: 1.16, priority: 15, heroRank: 4 },
 

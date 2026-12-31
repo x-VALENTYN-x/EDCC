@@ -164,6 +164,11 @@ function formatJournalCommRow(ev) {
     msg = `<span style="color:var(--ed-green)">[EXOBIO]</span> ${telEsc(ev.ScanType || '')}: ${telEsc(ev.Species_Localised || ev.Species || '')}`;
   } else if (ev.event === 'RedeemVoucher') {
     msg = `<span style="color:var(--ed-green)">[VOUCHER]</span> Redeemed ${Number(ev.Amount || 0).toLocaleString()} CR`;
+  } else if (ev.event === 'ColonisationContribution') {
+    const items = (Array.isArray(ev.Contributions) ? ev.Contributions : [])
+      .map(c => `${Number(c.Amount || 0)}T ${telEsc(c.Name_Localised || c.Name || '')}`)
+      .join(', ');
+    msg = `<span style="color:var(--ed-highlight)">[BUILD]</span> Delivered ${items || 'construction materials'}`;
   } else {
     msg = `<span style="color:#7789a0">[SYS]</span> ${telEsc(ev.event || '')}`;
     color = '#8fa3bc';
@@ -715,7 +720,7 @@ function renderActiveNavRoute(navData, currentSys) {
   }
 }
 
-// --- INVENTORY RENDER WITH SEARCH, SORT, MAX CAPS & ODYSSEY TAB ---
+// --- INVENTORY RENDER (CLEAN & FAST CARGO HOLD + MATS/DATA/ODYSSEY) ---
 function renderLiveInventory() {
   const box = document.getElementById('liveCargo');
   if (!box) return;
@@ -724,18 +729,75 @@ function renderLiveInventory() {
   const query = (window.invSearchQuery || '').trim().toLowerCase();
   const sortMode = window.invSortMode || 'qty_desc';
   const payload = latestTelemetryPayload || {};
-  const items = [];
 
   if (tab === 'cargo') {
-    const inv = payload.cargo?.Inventory || [];
-    inv.forEach(i => items.push({
-      name: `${Number(i.Stolen || 0) > 0 ? '[STOLEN] ' : ''}${(i.Name_Localised || i.Name || 'Unknown').toUpperCase()}`,
-      qty: Number(i.Count || 0),
-      max: null,
-      cat: Number(i.Stolen || 0) > 0 ? 'ILLEGAL' : 'CARGO',
-      color: Number(i.Stolen || 0) > 0 ? 'var(--ed-red)' : 'var(--ed-orange)'
-    }));
-  } else if (tab === 'mats') {
+    const trade = cachedJournalState.trade || {};
+    const inv = Array.isArray(payload.cargo?.Inventory) ? payload.cargo.Inventory : [];
+    const cargoUsed = Number(trade.cargoUsed ?? payload.cargo?.Count ?? inv.reduce((s, r) => s + Math.max(0, Number(r.Count || 0)), 0));
+    const cargoCap = Number(trade.cargoCapacity || cachedJournalState.latestLoadout?.CargoCapacity || 0);
+    const fillPct = cargoCap > 0 ? Math.min(100, Math.round((cargoUsed / cargoCap) * 100)) : 0;
+    const freeT = Math.max(0, cargoCap - cargoUsed);
+    const barCol = fillPct >= 95 ? 'var(--ed-orange)' : (fillPct >= 70 ? 'var(--ed-highlight)' : 'var(--ed-green)');
+
+    const holdStripHtml = `
+      <div style="margin-bottom:7px; padding:5px 7px; background:rgba(0,0,0,0.46); border:1px solid var(--ed-border); font-family:monospace;">
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; margin-bottom:${cargoCap > 0 ? '4px' : '0'};">
+          <span style="color:#9bb0c9;">HOLD: <b style="color:#fff;">${cargoUsed}${cargoCap > 0 ? ` / ${cargoCap}` : ''} T</b></span>
+          ${cargoCap > 0 ? `<span style="color:${barCol}; font-weight:bold;">${freeT} T FREE (${fillPct}%)</span>` : ''}
+        </div>
+        ${cargoCap > 0 ? `<div class="ed-bar-track" style="height:4px;"><div class="ed-bar-fill" style="width:${fillPct}%; background:${barCol};"></div></div>` : ''}
+      </div>
+    `;
+
+    const items = inv
+      .filter(i => Number(i.Count || 0) > 0)
+      .map(i => {
+        const raw = String(i.Name || '').toLowerCase();
+        const loc = String(i.Name_Localised || i.Name || 'Unknown');
+        const stolen = Number(i.Stolen || 0) > 0;
+        const isMission = i.MissionID !== undefined && i.MissionID !== null;
+        const isLimpet = raw === 'drones' || loc.toLowerCase().includes('limpet');
+        const cat = stolen ? 'STOLEN' : (isLimpet ? 'LIMPET' : (isMission ? 'MISSION' : 'CARGO'));
+        const color = stolen ? 'var(--ed-red)' : (isLimpet ? '#9bb0c9' : (isMission ? 'var(--ed-highlight)' : 'var(--ed-orange)'));
+        return {
+          name: loc.toUpperCase(),
+          qty: Number(i.Count || 0),
+          cat,
+          color
+        };
+      });
+
+    let filtered = query
+      ? items.filter(it => it.name.toLowerCase().includes(query) || it.cat.toLowerCase().includes(query))
+      : items;
+
+    filtered.sort((a, b) => {
+      if (sortMode === 'qty_desc') return b.qty - a.qty || a.name.localeCompare(b.name);
+      if (sortMode === 'qty_asc') return a.qty - b.qty || a.name.localeCompare(b.name);
+      if (sortMode === 'name_asc') return a.name.localeCompare(b.name);
+      if (sortMode === 'name_desc') return b.name.localeCompare(a.name);
+      if (sortMode === 'cat_asc') return a.cat.localeCompare(b.cat) || b.qty - a.qty;
+      return 0;
+    });
+
+    const listHtml = filtered.length === 0
+      ? `<div style="color:#7789a0; text-align:center; padding:20px 8px; font-style:italic; font-family:monospace; font-size:11px;">${query ? `No cargo matches "${telEsc(query)}"` : 'CARGO HOLD EMPTY'}</div>`
+      : filtered.map(it => `
+          <div class="cargo-item">
+            <span style="color:#eee; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:8px;" title="${telEsc(it.name)}">
+              <span class="inv-cat-tag" style="color:${it.color};">${telEsc(it.cat)}</span>${telEsc(it.name)}
+            </span>
+            <span style="color:${it.color}; font-weight:bold; flex-shrink:0;">${it.qty} T</span>
+          </div>
+        `).join('');
+
+    setHtmlPreserveScroll(box, holdStripHtml + listHtml);
+    return;
+  }
+
+  // --- MATS / DATA / ODYSSEY TABS ---
+  const items = [];
+  if (tab === 'mats') {
     const mats = cachedJournalState.materials;
     if (mats) {
       (mats.Raw || []).forEach(i => items.push({

@@ -19,6 +19,7 @@ const USERDATA_DIR = process.env.ED_CC_USERDATA_DIR
 const STORAGE_FILE = path.join(USERDATA_DIR, 'command_center_data.json');
 const EXPLORER_CACHE_FILE = path.join(USERDATA_DIR, 'explorer_cache.json');
 const FLEET_CACHE_FILE = path.join(USERDATA_DIR, 'fleet_cache.json');
+const TRADE_CACHE_FILE = path.join(USERDATA_DIR, 'trade_cache.json');
 const APP_CONFIG_FILE = path.join(USERDATA_DIR, 'app_config.json');
 const UPLINK_CONFIG_FILE = path.join(USERDATA_DIR, 'uplink_config.json');
 const UPLINK_VAULT_FILE = path.join(USERDATA_DIR, 'uplink_vault.json');
@@ -26,7 +27,7 @@ const UPLINK_QUEUE_FILE = path.join(USERDATA_DIR, 'uplink_queue.json');
 const DEFAULT_ED_JOURNAL_DIR = path.join(os.homedir(), 'Saved Games', 'Frontier Developments', 'Elite Dangerous');
 
 const STORAGE_SAVE_DEBOUNCE_MS = 300;
-const CRITICAL_IMMEDIATE_KEYS = /^(ed_dash_|ed_layout_|ed_page_widgets_|ed_ship_flight_modes|ed_last_autoswitched_ship_id|ed_smart_auto_arrange|ed_immersion_|ed_spansh_|ed_settings|ed_visual_engine|ed_utility_)/;
+const CRITICAL_IMMEDIATE_KEYS = /^(ed_dash_|ed_layout_|ed_page_widgets_|ed_ship_flight_modes|ed_last_autoswitched_ship_id|ed_smart_auto_arrange|ed_immersion_|ed_spansh_|ed_settings|ed_visual_engine|ed_utility_|ed_trade_)/;
 
 if (!fs.existsSync(USERDATA_DIR)) {
   fs.mkdirSync(USERDATA_DIR, { recursive: true });
@@ -49,6 +50,7 @@ function migrateLegacyUserdataIfNeeded() {
     'command_center_data.json',
     'explorer_cache.json',
     'fleet_cache.json',
+    'trade_cache.json',
     'window_pos.ini',
     'app_config.json',
     'uplink_config.json',
@@ -417,6 +419,7 @@ module.exports = {
   STORAGE_FILE,
   EXPLORER_CACHE_FILE,
   FLEET_CACHE_FILE,
+  TRADE_CACHE_FILE,
   APP_CONFIG_FILE,
   UPLINK_CONFIG_FILE,
   UPLINK_VAULT_FILE,

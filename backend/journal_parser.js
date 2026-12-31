@@ -7,7 +7,119 @@
 const fs = require('fs');
 const path = require('path');
 const _storage = require('./storage');
-const { safeReadJson, getSortedJournalFiles } = _storage;
+const { safeReadJson, writeJsonAtomicSync, getSortedJournalFiles, TRADE_CACHE_FILE } = _storage;
+
+// CC-45B: Persistent local Market & Construction Depot Cache (%APPDATA%\trade_cache.json)
+let _tradeCacheMem = null;
+function getTradeCache() {
+  if (_tradeCacheMem) return _tradeCacheMem;
+  const disk = TRADE_CACHE_FILE ? safeReadJson(TRADE_CACHE_FILE) : null;
+  _tradeCacheMem = (disk && typeof disk === 'object') ? {
+    markets: (disk.markets && typeof disk.markets === 'object') ? disk.markets : {},
+    depots: (disk.depots && typeof disk.depots === 'object') ? disk.depots : {},
+    recentMarketIds: Array.isArray(disk.recentMarketIds) ? disk.recentMarketIds : []
+  } : { markets: {}, depots: {}, recentMarketIds: [] };
+  return _tradeCacheMem;
+}
+
+function saveTradeCacheToDisk() {
+  if (!TRADE_CACHE_FILE || !_tradeCacheMem || typeof writeJsonAtomicSync !== 'function') return;
+  try {
+    const mEntries = Object.entries(_tradeCacheMem.markets)
+      .sort((a, b) => Number(b[1]?.updatedMs || 0) - Number(a[1]?.updatedMs || 0))
+      .slice(0, 40);
+    _tradeCacheMem.markets = Object.fromEntries(mEntries);
+    const dEntries = Object.entries(_tradeCacheMem.depots)
+      .sort((a, b) => (a[1]?.complete ? 1 : 0) - (b[1]?.complete ? 1 : 0) || Number(b[1]?.updatedMs || 0) - Number(a[1]?.updatedMs || 0))
+      .slice(0, 20);
+    _tradeCacheMem.depots = Object.fromEntries(dEntries);
+    writeJsonAtomicSync(TRADE_CACHE_FILE, JSON.stringify(_tradeCacheMem));
+  } catch (e) {}
+}
+
+function upsertDepotInTradeCache(depObj) {
+  if (!depObj || !depObj.marketId) return false;
+  const tc = getTradeCache();
+  const mId = String(depObj.marketId);
+  const ts = String(depObj.timestamp || '');
+  const tsMs = ts ? (Date.parse(ts) || Date.now()) : Date.now();
+  const resList = Array.isArray(depObj.resources) ? depObj.resources : (depObj.resources instanceof Map ? Array.from(depObj.resources.values()) : []);
+  if (resList.length === 0) return false;
+  const prev = tc.depots[mId];
+  const nextSig = `${ts}|${Number(depObj.progress || 0).toFixed(4)}|${depObj.complete ? 1 : 0}|${resList.reduce((s, r) => s + Number(r.provided || 0), 0)}`;
+  if (prev && prev.sig === nextSig) return false;
+  if (prev && Number(prev.updatedMs || 0) > tsMs && !depObj.complete) return false;
+  const resObj = {};
+  resList.forEach(r => {
+    if (!r || !r.key) return;
+    resObj[r.key] = {
+      name: r.name || r.key,
+      required: Math.max(0, Number(r.required || 0)),
+      provided: Math.max(0, Number(r.provided || 0)),
+      remaining: Math.max(0, Number(r.remaining ?? (Number(r.required || 0) - Number(r.provided || 0)))),
+      payment: Math.max(0, Number(r.payment || 0))
+    };
+  });
+  tc.depots[mId] = {
+    marketId: mId,
+    stationName: depObj.stationName || prev?.stationName || 'Construction Site',
+    starSystem: depObj.systemName || depObj.starSystem || prev?.starSystem || '',
+    updatedAt: ts || new Date().toISOString(),
+    updatedMs: tsMs,
+    progress: Number(depObj.progress || 0),
+    complete: !!depObj.complete,
+    failed: !!depObj.failed,
+    sig: nextSig,
+    resources: resObj
+  };
+  return true;
+}
+
+function upsertMarketInTradeCache(market, fallbackSystem, fallbackStation) {
+  if (!market || !Array.isArray(market.Items) || market.MarketID === undefined) return false;
+  const tc = getTradeCache();
+  const mId = String(market.MarketID);
+  const ts = String(market.timestamp || '');
+  const tsMs = ts ? (Date.parse(ts) || Date.now()) : Date.now();
+  const prev = tc.markets[mId];
+  const recIdx = tc.recentMarketIds.indexOf(mId);
+  let orderChanged = false;
+  if (recIdx !== 0) {
+    if (recIdx > 0) tc.recentMarketIds.splice(recIdx, 1);
+    tc.recentMarketIds.unshift(mId);
+    if (tc.recentMarketIds.length > 20) tc.recentMarketIds.length = 20;
+    orderChanged = true;
+  }
+  if (prev && prev.updatedAt === ts && !orderChanged) return false;
+  if (prev && prev.updatedAt === ts && orderChanged) return true;
+  const itemsObj = {};
+  market.Items.forEach(mi => {
+    if (!mi || !mi.Name) return;
+    const k = normCommodityKey(mi.Name);
+    if (!k) return;
+    const buyP = Math.max(0, Number(mi.BuyPrice || 0));
+    const sellP = Math.max(0, Number(mi.SellPrice || 0));
+    const stock = Math.max(0, Number(mi.Stock || 0));
+    const demand = Math.max(0, Number(mi.Demand || 0));
+    if (buyP === 0 && sellP === 0 && stock === 0 && demand === 0) return;
+    itemsObj[k] = {
+      name: cleanCommodityDisplayName(mi.Name, mi.Name_Localised),
+      buyPrice: buyP,
+      sellPrice: sellP,
+      stock,
+      demand
+    };
+  });
+  tc.markets[mId] = {
+    marketId: mId,
+    stationName: String(market.StationName || fallbackStation || prev?.stationName || 'Station'),
+    starSystem: String(market.StarSystem || fallbackSystem || prev?.starSystem || ''),
+    updatedAt: ts || new Date().toISOString(),
+    updatedMs: tsMs,
+    items: itemsObj
+  };
+  return true;
+}
 const getJournalDir = typeof _storage.getJournalDir === 'function'
   ? _storage.getJournalDir
   : () => _storage.JOURNAL_DIR || '';
@@ -547,6 +659,7 @@ function parseJournalState() {
     currentStation: '',
     currentStationType: '',
     stationFaction: '',
+    currentMarketId: null,
     isDocked: false,
     population: 0,
     sysSec: 'Unknown Security',
@@ -597,16 +710,22 @@ function parseJournalState() {
       cargoMinedItems: []
     },
     trade: {
+      journalFile: latest.name,
       sessionRevenue: 0,
       sessionSpent: 0,
       sessionProfit: 0,
+      sessionCostBasisSold: 0,
       sessionTonnesSold: 0,
       sessionTonnesBought: 0,
+      sessionBuildTonnes: 0,
+      sessionBuildProfit: 0,
       tradesCount: 0,
       lastTrade: null,
       recentRuns: [],
       activeHoldings: [],
-      cargoCostBasisTotal: 0
+      cargoCostBasisTotal: 0,
+      activeDepot: null,
+      prevBuyPrices: {}
     },
     law: {
       mercCoins: 0,
@@ -637,6 +756,8 @@ function parseJournalState() {
   const missionMap = new Map();
   const refinedMap = new Map();
   const tradeHoldings = new Map();
+  const colonisationDepots = new Map();
+  let nextTradeRunSeq = 1;
   const sessionKillEvents = [];
   const lawByShip = new Map();
   const getActiveLawShipKey = () => (state.shipId !== null && state.shipId !== undefined) ? String(state.shipId) : 'active';
@@ -713,7 +834,7 @@ function parseJournalState() {
   const COMMS_EVENTS = new Set([
     'ReceiveText', 'FSDJump', 'Docked', 'Undocked', 'Bounty',
     'FactionKillBond', 'CommitCrime', 'CrimeConfirm', 'CrimeBountyPayoff', 'CrimeFinePayoff', 'ShieldState', 'HeatWarning',
-    'Interdicted', 'FighterDestroyed', 'RedeemVoucher', 'SAAScanComplete', 'ScanOrganic'
+    'Interdicted', 'FighterDestroyed', 'RedeemVoucher', 'SAAScanComplete', 'ScanOrganic', 'ColonisationContribution'
   ]);
 
   const lines = fs.readFileSync(latest.full, 'utf8').split(/\r?\n/);
@@ -908,6 +1029,7 @@ function parseJournalState() {
         });
         state.currentStation = '';
         state.currentStationType = '';
+        state.currentMarketId = null;
         state.target = { locked: false };
         break;
       }
@@ -917,6 +1039,7 @@ function parseJournalState() {
         state.currentStation = ev.StationName || '';
         state.currentStationType = ev.StationType || '';
         state.stationFaction = (ev.StationFaction && ev.StationFaction.Name) ? ev.StationFaction.Name : '';
+        state.currentMarketId = ev.MarketID !== undefined ? String(ev.MarketID) : null;
         state.target = { locked: false };
         break;
 
@@ -924,6 +1047,7 @@ function parseJournalState() {
         state.isDocked = false;
         state.currentStation = '';
         state.currentStationType = '';
+        state.currentMarketId = null;
         state.target = { locked: false };
         break;
 
@@ -932,6 +1056,7 @@ function parseJournalState() {
         state.currentStation = '';
         state.currentStationType = '';
         state.stationFaction = '';
+        state.currentMarketId = null;
         state.target = { locked: false };
         break;
 
@@ -939,6 +1064,7 @@ function parseJournalState() {
         state.isDocked = false;
         state.currentStation = '';
         state.currentStationType = '';
+        state.currentMarketId = null;
         state.target = { locked: false };
         break;
 
@@ -1256,6 +1382,7 @@ function parseJournalState() {
           state.currentStation = ev.Docked ? (ev.StationName || '') : '';
           state.currentStationType = ev.Docked ? (ev.StationType || '') : '';
           state.stationFaction = (ev.Docked && ev.StationFaction && ev.StationFaction.Name) ? ev.StationFaction.Name : '';
+          state.currentMarketId = (ev.Docked && ev.MarketID !== undefined) ? String(ev.MarketID) : null;
           if (ev.Body) state.currentBody = { bodyName: ev.Body, bodyId: ev.BodyID ?? null };
         } else if (type === 'FSDJump' || type === 'CarrierJump' || changed) {
           state.target = { locked: false };
@@ -1263,6 +1390,7 @@ function parseJournalState() {
           state.currentStation = (type === 'CarrierJump' && ev.Docked) ? (ev.StationName || '') : '';
           state.currentStationType = (type === 'CarrierJump' && ev.Docked) ? (ev.StationType || '') : '';
           state.stationFaction = (type === 'CarrierJump' && ev.Docked && ev.StationFaction && ev.StationFaction.Name) ? ev.StationFaction.Name : '';
+          state.currentMarketId = (type === 'CarrierJump' && ev.Docked && ev.MarketID !== undefined) ? String(ev.MarketID) : null;
           state.currentBody = { bodyName: '', bodyId: null };
         }
         break;
@@ -1873,7 +2001,20 @@ function parseJournalState() {
         const buyPrice = Number(ev.BuyPrice || 0);
         const totalCost = Number(ev.TotalCost ?? (count * buyPrice));
         if (count > 0) {
-          const h = tradeHoldings.get(key) || { key, name, count: 0, totalCost: 0 };
+          const curMId = ev.MarketID !== undefined ? String(ev.MarketID) : (state.currentMarketId ? String(state.currentMarketId) : '');
+          const curStn = state.currentStation || '';
+          const h = tradeHoldings.get(key) || { key, name, count: 0, totalCost: 0, buyMarketId: curMId, buyStation: curStn, mixedOrigins: false };
+          if (h.count > 0) {
+            const sameMId = curMId && h.buyMarketId && curMId === h.buyMarketId;
+            const sameStn = !curMId && curStn && h.buyStation && curStn.toLowerCase() === h.buyStation.toLowerCase();
+            if ((curMId || curStn) && (h.buyMarketId || h.buyStation) && !sameMId && !sameStn) {
+              h.mixedOrigins = true;
+            }
+          } else {
+            h.buyMarketId = curMId;
+            h.buyStation = curStn;
+            h.mixedOrigins = false;
+          }
           h.count += count;
           h.totalCost += totalCost;
           tradeHoldings.set(key, h);
@@ -1915,11 +2056,13 @@ function parseJournalState() {
 
         if (count > 0) {
           let costBasis = 0;
+          let hasCostBasis = false;
           const h = tradeHoldings.get(key);
           if (h && h.count > 0) {
             const avgH = h.totalCost / h.count;
             const matched = Math.min(count, h.count);
             costBasis = Math.round(avgH * matched);
+            hasCostBasis = true;
             h.count -= matched;
             h.totalCost = Math.max(0, h.totalCost - costBasis);
             if (h.count <= 0) tradeHoldings.delete(key);
@@ -1928,16 +2071,21 @@ function parseJournalState() {
             }
           } else if (avgPricePaid > 0) {
             costBasis = Math.round(avgPricePaid * count);
+            hasCostBasis = true;
           }
 
+          const isMinedSale = costBasis === 0 && getMiningRefPrice(raw, name) > 0;
           const profit = totalSale - costBasis;
           const profitPerTonne = Math.round(profit / Math.max(1, count));
+          const marginPct = (hasCostBasis && costBasis > 0) ? Number(((profit / costBasis) * 100).toFixed(2)) : null;
           state.trade.sessionRevenue += totalSale;
           state.trade.sessionProfit += profit;
+          if (hasCostBasis && costBasis > 0) state.trade.sessionCostBasisSold += costBasis;
           state.trade.sessionTonnesSold += count;
           state.trade.tradesCount++;
 
           const run = {
+            runId: `${ts}|SELL|${key}|${count}|${nextTradeRunSeq++}`,
             type: 'SELL',
             timestamp: ts,
             tsMs: Number.isNaN(tsMs) ? 0 : tsMs,
@@ -1947,16 +2095,132 @@ function parseJournalState() {
             unitPrice: sellPrice,
             total: totalSale,
             costBasis,
+            hasCostBasis: hasCostBasis || isMinedSale,
             profit,
             profitPerTonne,
-            isMinedSale: costBasis === 0 && getMiningRefPrice(raw, name) > 0,
+            marginPct,
+            isMinedSale,
             station: state.currentStation || '',
-            system: state.currentSystem || ''
+            system: state.currentSystem || '',
+            marketId: state.currentMarketId || null
           };
           state.trade.lastTrade = run;
           state.trade.recentRuns.unshift(run);
-          if (state.trade.recentRuns.length > 20) state.trade.recentRuns.pop();
+          if (state.trade.recentRuns.length > 100) state.trade.recentRuns.pop();
         }
+        break;
+      }
+
+      case 'ColonisationConstructionDepot': {
+        const mId = ev.MarketID !== undefined ? String(ev.MarketID) : (state.currentMarketId || '');
+        if (mId) {
+          if (!state.currentMarketId && state.isDocked) state.currentMarketId = mId;
+          const resMap = new Map();
+          if (Array.isArray(ev.ResourcesRequired)) {
+            ev.ResourcesRequired.forEach(r => {
+              if (!r || !r.Name) return;
+              const k = normCommodityKey(r.Name);
+              if (!k) return;
+              const req = Math.max(0, Number(r.RequiredAmount || 0));
+              const prov = Math.max(0, Number(r.ProvidedAmount || 0));
+              resMap.set(k, {
+                key: k,
+                name: cleanCommodityDisplayName(r.Name, r.Name_Localised),
+                required: req,
+                provided: prov,
+                remaining: Math.max(0, req - prov),
+                payment: Math.max(0, Number(r.Payment || 0))
+              });
+            });
+          }
+          colonisationDepots.set(mId, {
+            marketId: mId,
+            timestamp: ev.timestamp || '',
+            stationName: state.currentStation || 'Construction Site',
+            systemName: state.currentSystem || '',
+            progress: Number(ev.ConstructionProgress || 0),
+            complete: !!ev.ConstructionComplete,
+            failed: !!ev.ConstructionFailed,
+            resources: resMap
+          });
+        }
+        break;
+      }
+
+      case 'ColonisationContribution': {
+        const ts = ev.timestamp || '';
+        const tsMs = ts ? Date.parse(ts) : Date.now();
+        const mId = ev.MarketID !== undefined ? String(ev.MarketID) : (state.currentMarketId || '');
+        const depot = mId ? colonisationDepots.get(mId) : null;
+        const contribs = Array.isArray(ev.Contributions) ? ev.Contributions : [];
+
+        contribs.forEach(c => {
+          if (!c) return;
+          const raw = String(c.Name || '');
+          const key = normCommodityKey(raw);
+          const name = cleanCommodityDisplayName(raw, c.Name_Localised);
+          const count = Math.max(0, Number(c.Amount || 0));
+          if (!key || count <= 0) return;
+
+          const depotRes = depot && depot.resources ? depot.resources.get(key) : null;
+          const unitPayment = Number(depotRes?.payment || c.Payment || 0);
+          const totalRevenue = Math.round(unitPayment * count);
+
+          let costBasis = 0;
+          let hasCostBasis = false;
+          const h = tradeHoldings.get(key);
+          if (h && h.count > 0) {
+            const avgH = h.totalCost / h.count;
+            const matched = Math.min(count, h.count);
+            costBasis = Math.round(avgH * matched);
+            hasCostBasis = true;
+            h.count -= matched;
+            h.totalCost = Math.max(0, h.totalCost - costBasis);
+            if (h.count <= 0) tradeHoldings.delete(key);
+          }
+
+          if (depotRes) {
+            depotRes.provided = Math.min(depotRes.required, depotRes.provided + count);
+            depotRes.remaining = Math.max(0, depotRes.required - depotRes.provided);
+          }
+
+          const isMinedSale = !hasCostBasis && getMiningRefPrice(raw, name) > 0;
+          const profit = unitPayment > 0 ? (totalRevenue - costBasis) : 0;
+          const profitPerTonne = unitPayment > 0 ? Math.round(profit / Math.max(1, count)) : 0;
+          const marginPct = (hasCostBasis && costBasis > 0 && unitPayment > 0) ? Number(((profit / costBasis) * 100).toFixed(2)) : null;
+
+          state.trade.sessionRevenue += totalRevenue;
+          state.trade.sessionProfit += profit;
+          if (hasCostBasis && costBasis > 0 && unitPayment > 0) state.trade.sessionCostBasisSold += costBasis;
+          state.trade.sessionTonnesSold += count;
+          state.trade.sessionBuildTonnes += count;
+          state.trade.sessionBuildProfit += profit;
+          state.trade.tradesCount++;
+
+          const run = {
+            runId: `${ts}|BUILD|${key}|${count}|${nextTradeRunSeq++}`,
+            type: 'BUILD',
+            timestamp: ts,
+            tsMs: Number.isNaN(tsMs) ? 0 : tsMs,
+            key,
+            name,
+            count,
+            unitPrice: unitPayment,
+            total: totalRevenue,
+            costBasis,
+            hasCostBasis: hasCostBasis || isMinedSale,
+            profit,
+            profitPerTonne,
+            marginPct,
+            isMinedSale,
+            station: state.currentStation || (depot ? depot.stationName : 'Construction Site'),
+            system: state.currentSystem || '',
+            marketId: mId || null
+          };
+          state.trade.lastTrade = run;
+          state.trade.recentRuns.unshift(run);
+          if (state.trade.recentRuns.length > 100) state.trade.recentRuns.pop();
+        });
         break;
       }
     }
@@ -1965,14 +2229,19 @@ function parseJournalState() {
   // Backfill profile/materials/loadout/crew & mission details across up to 5 recent journals (newest-first)
   const maxBackfillFiles = Math.min(files.length, 6);
   const prevKillEvents = [];
+  const prevBuyPrices = new Map();
+  const prevMinedKeys = new Set();
+  const prevDepotPayments = new Map();
   for (let fIdx = 1; fIdx < maxBackfillFiles; fIdx++) {
     const needsMissionBackfill = Array.from(missionMap.values()).some(m => !m.hasDetails);
     const needsCrewBackfill = !state.activeCrewName;
+    const hasUnpricedBuild = state.trade.recentRuns.some(r => r.type === 'BUILD' && (!r.hasCostBasis || r.unitPrice === 0));
+    const needsTradeBackfill = fIdx <= 3 && (hasUnpricedBuild || tradeHoldings.size === 0 || (state.isDocked && state.currentMarketId && !colonisationDepots.has(state.currentMarketId)));
     const needsCoreBackfill = fIdx === 1 && (
       !state.materials || !state.latestLoadout || !state.ranks || !state.progress ||
       !state.reputation || state.engineers.length === 0 || !state.statistics
     );
-    if (!needsMissionBackfill && !needsCoreBackfill && !needsCrewBackfill) break;
+    if (!needsMissionBackfill && !needsCoreBackfill && !needsCrewBackfill && !needsTradeBackfill) break;
 
     try {
       const prevLines = fs.readFileSync(files[fIdx].full, 'utf8').split(/\r?\n/);
@@ -2009,6 +2278,44 @@ function parseJournalState() {
             victimFaction: String(ev.VictimFaction).trim().toLowerCase(),
             tsMs: ev.timestamp ? (Date.parse(ev.timestamp) || 0) : 0
           });
+        } else if (ev.event === 'MarketBuy' && ev.Type && Number(ev.BuyPrice || 0) > 0) {
+          const bk = normCommodityKey(ev.Type);
+          if (bk && !prevBuyPrices.has(bk) && !prevMinedKeys.has(bk)) {
+            prevBuyPrices.set(bk, Number(ev.BuyPrice));
+          }
+        } else if (ev.event === 'MiningRefined' && ev.Type) {
+          const mk = normCommodityKey(ev.Type);
+          if (mk && !prevBuyPrices.has(mk)) prevMinedKeys.add(mk);
+        } else if (ev.event === 'ColonisationConstructionDepot' && ev.MarketID !== undefined && Array.isArray(ev.ResourcesRequired)) {
+          const dmId = String(ev.MarketID);
+          if (!prevDepotPayments.has(dmId)) {
+            const rMap = new Map();
+            ev.ResourcesRequired.forEach(r => {
+              if (!r || !r.Name) return;
+              const rk = normCommodityKey(r.Name);
+              if (!rk) return;
+              const req = Math.max(0, Number(r.RequiredAmount || 0));
+              const prov = Math.max(0, Number(r.ProvidedAmount || 0));
+              rMap.set(rk, {
+                key: rk,
+                name: cleanCommodityDisplayName(r.Name, r.Name_Localised),
+                required: req,
+                provided: prov,
+                remaining: Math.max(0, req - prov),
+                payment: Math.max(0, Number(r.Payment || 0))
+              });
+            });
+            prevDepotPayments.set(dmId, {
+              marketId: dmId,
+              timestamp: ev.timestamp || '',
+              stationName: state.currentStation || 'Construction Site',
+              systemName: state.currentSystem || '',
+              progress: Number(ev.ConstructionProgress || 0),
+              complete: !!ev.ConstructionComplete,
+              failed: !!ev.ConstructionFailed,
+              resources: rMap
+            });
+          }
         }
 
         if (fIdx === 1) {
@@ -2201,6 +2508,67 @@ function parseJournalState() {
 
   state.mining.refinedList = Array.from(refinedMap.values())
     .sort((a, b) => (b.count * (b.refPrice || 1)) - (a.count * (a.refPrice || 1)) || b.count - a.count);
+  // Reconcile any BUILD deliveries in current session that lacked depot payment or prior-session buy cost
+  if (state.trade.recentRuns.length > 0 && (prevBuyPrices.size > 0 || prevDepotPayments.size > 0)) {
+    state.trade.recentRuns.forEach(run => {
+      if (run.type !== 'BUILD') return;
+      let changed = false;
+      const oldRev = Number(run.total || 0);
+      const oldProf = Number(run.profit || 0);
+      const oldCost = Number(run.costBasis || 0);
+
+      if (run.unitPrice === 0 && run.marketId && prevDepotPayments.has(String(run.marketId))) {
+        const pDep = prevDepotPayments.get(String(run.marketId));
+        const pRes = pDep && pDep.resources ? pDep.resources.get(run.key) : null;
+        if (pRes && pRes.payment > 0) {
+          run.unitPrice = pRes.payment;
+          run.total = Math.round(pRes.payment * run.count);
+          changed = true;
+        }
+      }
+      if (!run.hasCostBasis && prevBuyPrices.has(run.key)) {
+        const pBuy = prevBuyPrices.get(run.key);
+        run.costBasis = Math.round(pBuy * run.count);
+        run.hasCostBasis = true;
+        run.isMinedSale = false;
+        changed = true;
+      }
+      if (changed && run.unitPrice > 0) {
+        run.profit = run.total - run.costBasis;
+        run.profitPerTonne = Math.round(run.profit / Math.max(1, run.count));
+        run.marginPct = (run.hasCostBasis && run.costBasis > 0) ? Number(((run.profit / run.costBasis) * 100).toFixed(2)) : null;
+        state.trade.sessionRevenue += (run.total - oldRev);
+        state.trade.sessionProfit += (run.profit - oldProf);
+        state.trade.sessionBuildProfit += (run.profit - oldProf);
+        if (run.hasCostBasis && run.costBasis > oldCost) state.trade.sessionCostBasisSold += (run.costBasis - oldCost);
+      }
+    });
+  }
+
+  // Expose active docked construction depot if present
+  if (state.isDocked && state.currentMarketId) {
+    const dep = colonisationDepots.get(state.currentMarketId) || prevDepotPayments.get(state.currentMarketId) || null;
+    if (dep) {
+      state.trade.activeDepot = {
+        marketId: dep.marketId,
+        timestamp: dep.timestamp,
+        stationName: state.currentStation || dep.stationName || 'Construction Site',
+        systemName: state.currentSystem || dep.systemName || '',
+        progress: dep.progress,
+        complete: !!dep.complete,
+        failed: !!dep.failed,
+        resources: Array.from(dep.resources.values())
+      };
+    }
+  }
+
+  // Sync discovered session & backfill construction depots into persistent trade_cache.json
+  let depotCacheDirty = false;
+  prevDepotPayments.forEach(dep => { if (upsertDepotInTradeCache(dep)) depotCacheDirty = true; });
+  colonisationDepots.forEach(dep => { if (upsertDepotInTradeCache(dep)) depotCacheDirty = true; });
+  if (depotCacheDirty) saveTradeCacheToDisk();
+
+  state.trade.prevBuyPrices = Object.fromEntries(prevBuyPrices);
   state.trade.activeHoldings = Array.from(tradeHoldings.values())
     .filter(h => h.count > 0)
     .map(h => ({
@@ -2208,7 +2576,10 @@ function parseJournalState() {
       name: h.name,
       count: h.count,
       totalCost: Math.round(h.totalCost),
-      avgBuyPrice: Math.round(h.totalCost / Math.max(1, h.count))
+      avgBuyPrice: Math.round(h.totalCost / Math.max(1, h.count)),
+      buyMarketId: h.buyMarketId || '',
+      buyStation: h.buyStation || '',
+      mixedOrigins: !!h.mixedOrigins
     }));
   state.trade.cargoCostBasisTotal = state.trade.activeHoldings.reduce((s, h) => s + h.totalCost, 0);
 
@@ -2286,6 +2657,7 @@ function buildTelemetryPayload() {
   const parsed = parseJournalState();
   const status = safeReadJson(path.join(getJournalDir(), 'Status.json'));
   const cargo = safeReadJson(path.join(getJournalDir(), 'Cargo.json'));
+  const market = safeReadJson(path.join(getJournalDir(), 'Market.json'));
 
   // BUG-055: Sanitize stale Status.json LegalState across jumps & verify rival ControllingPower
   const rawLegalState = (status && status.LegalState) || 'Clean';
@@ -2365,27 +2737,344 @@ function buildTelemetryPayload() {
     tradeLive.cargoCapacity = cargoCapacity;
     tradeLive.limpetCount = limpetCount;
     tradeLive.missionCargoTonnes = missionCargoTonnes;
-  }
-  if (tradeLive && Array.isArray(tradeLive.activeHoldings) && cargoInv.length >= 0 && cargo) {
-    const liveCargoQty = new Map();
+
+    const holdingByKey = new Map();
+    if (Array.isArray(tradeLive.activeHoldings)) {
+      tradeLive.activeHoldings.forEach(h => {
+        if (h && h.key) holdingByKey.set(h.key, h);
+      });
+    }
+    const prevBuyMap = (tradeLive.prevBuyPrices && typeof tradeLive.prevBuyPrices === 'object') ? tradeLive.prevBuyPrices : {};
+
+    // Sync activeHoldings with live Cargo.json (including prior-session bought cargo via prevBuyPrices)
+    if (cargo) {
+      const syncedHoldings = [];
+      const seenKeys = new Set();
+      cargoInv.forEach(it => {
+        const cnt = Math.max(0, Number(it.Count || 0));
+        if (cnt <= 0) return;
+        const k = normCommodityKey(it.Name || '');
+        const locLow = String(it.Name_Localised || '').toLowerCase();
+        if (!k || k === 'drones' || locLow.includes('limpet')) return;
+        if (seenKeys.has(k)) return;
+        const totalLiveCnt = cargoInv.reduce((s, x) => normCommodityKey(x.Name || '') === k ? s + Math.max(0, Number(x.Count || 0)) : s, 0);
+        seenKeys.add(k);
+
+        const h = holdingByKey.get(k);
+        if (h && h.avgBuyPrice > 0) {
+          syncedHoldings.push({
+            ...h,
+            count: totalLiveCnt,
+            totalCost: Math.round(h.avgBuyPrice * totalLiveCnt)
+          });
+        } else if (Number(prevBuyMap[k] || 0) > 0 && it.MissionID === undefined) {
+          const bp = Number(prevBuyMap[k]);
+          syncedHoldings.push({
+            key: k,
+            name: cleanCommodityDisplayName(it.Name, it.Name_Localised),
+            count: totalLiveCnt,
+            avgBuyPrice: bp,
+            totalCost: Math.round(bp * totalLiveCnt)
+          });
+        }
+      });
+      tradeLive.activeHoldings = syncedHoldings;
+      tradeLive.cargoCostBasisTotal = syncedHoldings.reduce((s, h) => s + h.totalCost, 0);
+    }
+
+    // Re-index synced holdings for docked market / construction depot valuation
+    const effHoldingByKey = new Map();
+    (tradeLive.activeHoldings || []).forEach(h => effHoldingByKey.set(h.key, h));
+
+    const isDockedNow = ((flags & 1) !== 0) || !!parsed.journal?.isDocked;
+    const curMarketId = parsed.journal?.currentMarketId ? String(parsed.journal.currentMarketId) : '';
+    const curStationName = String(parsed.journal?.currentStation || '');
+    const activeDepot = (isDockedNow && tradeLive.activeDepot && (!curMarketId || String(tradeLive.activeDepot.marketId) === curMarketId))
+      ? tradeLive.activeDepot
+      : null;
+
+    const marketMatchesDocked = !!(
+      isDockedNow &&
+      market &&
+      Array.isArray(market.Items) &&
+      (
+        (curMarketId && market.MarketID !== undefined && String(market.MarketID) === curMarketId) ||
+        (!curMarketId && curStationName && String(market.StationName || '').toLowerCase() === curStationName.toLowerCase())
+      )
+    );
+
+    const depotResByKey = new Map();
+    if (activeDepot && Array.isArray(activeDepot.resources)) {
+      activeDepot.resources.forEach(r => depotResByKey.set(r.key, r));
+    }
+    const marketItemByKey = new Map();
+    if (marketMatchesDocked) {
+      market.Items.forEach(mi => {
+        if (!mi || !mi.Name) return;
+        const k = normCommodityKey(mi.Name);
+        if (k) marketItemByKey.set(k, mi);
+      });
+    }
+
+    const marketSource = activeDepot ? 'depot' : (marketMatchesDocked ? 'market' : 'none');
+    const cargoRows = [];
+    let sellableItemsCount = 0;
+    let profitableItemsCount = 0;
+    let lossItemsCount = 0;
+    let totalRevenue = 0;
+    let totalCostBasis = 0;
+    let totalNetProfit = 0;
+    let buildMatchTonnes = 0;
+    let knownCostItems = 0;
+    let unknownCostItems = 0;
+
     cargoInv.forEach(it => {
-      const k = normCommodityKey(it.Name || '');
-      if (k) liveCargoQty.set(k, (liveCargoQty.get(k) || 0) + Number(it.Count || 0));
-    });
-    const syncedHoldings = [];
-    tradeLive.activeHoldings.forEach(h => {
-      const liveCnt = liveCargoQty.get(h.key) || 0;
-      if (liveCnt > 0) {
-        const effCnt = Math.min(h.count, liveCnt);
-        syncedHoldings.push({
-          ...h,
-          count: effCnt,
-          totalCost: Math.round(h.avgBuyPrice * effCnt)
-        });
+      const cnt = Math.max(0, Number(it.Count || 0));
+      if (cnt <= 0) return;
+      const raw = String(it.Name || '');
+      const loc = String(it.Name_Localised || '');
+      const key = normCommodityKey(raw);
+      const name = cleanCommodityDisplayName(raw, loc);
+      const stolen = Number(it.Stolen || 0) > 0;
+      const isMission = it.MissionID !== undefined && it.MissionID !== null;
+      const isLimpet = key === 'drones' || loc.toLowerCase().includes('limpet');
+
+      const h = effHoldingByKey.get(key);
+      const avgBuyPrice = (!isLimpet && !isMission && h && h.avgBuyPrice > 0) ? Number(h.avgBuyPrice) : 0;
+      const boughtHere = !!(
+        isDockedNow &&
+        marketSource === 'market' &&
+        h &&
+        !h.mixedOrigins &&
+        (
+          (curMarketId && h.buyMarketId && String(h.buyMarketId) === curMarketId) ||
+          (!curMarketId && curStationName && h.buyStation && h.buyStation.toLowerCase() === curStationName.toLowerCase())
+        )
+      );
+      const hasCostBasis = avgBuyPrice > 0;
+      const isMined = !hasCostBasis && !isLimpet && !isMission && getMiningRefPrice(raw, loc) > 0;
+      const costTotal = hasCostBasis ? Math.round(avgBuyPrice * cnt) : 0;
+
+      let sellPrice = 0;
+      let neededForBuild = 0;
+      let deliverableTonnes = cnt;
+      let revenueTotal = 0;
+      let netProfit = null;
+      let profitPct = null;
+      let priceSource = 'none';
+      let rowStatus = isLimpet ? 'limpet' : (isMission ? 'mission' : (stolen ? 'stolen' : 'cargo'));
+
+      if (!isLimpet && !isMission && !stolen) {
+        if (marketSource === 'depot') {
+          const dr = depotResByKey.get(key);
+          if (dr && dr.remaining > 0 && dr.payment > 0) {
+            priceSource = 'depot';
+            sellPrice = Number(dr.payment);
+            neededForBuild = Number(dr.remaining);
+            deliverableTonnes = Math.min(cnt, dr.remaining);
+            revenueTotal = Math.round(sellPrice * deliverableTonnes);
+            buildMatchTonnes += deliverableTonnes;
+            sellableItemsCount++;
+
+            if (hasCostBasis) {
+              const delivCost = Math.round(avgBuyPrice * deliverableTonnes);
+              netProfit = revenueTotal - delivCost;
+              profitPct = Number((((sellPrice - avgBuyPrice) / avgBuyPrice) * 100).toFixed(2));
+              totalRevenue += revenueTotal;
+              totalCostBasis += delivCost;
+              totalNetProfit += netProfit;
+              knownCostItems++;
+              if (netProfit > 0) { profitableItemsCount++; rowStatus = 'profit'; }
+              else if (netProfit < 0) { lossItemsCount++; rowStatus = 'loss'; }
+              else rowStatus = 'even';
+            } else if (isMined) {
+              netProfit = revenueTotal;
+              totalRevenue += revenueTotal;
+              totalNetProfit += revenueTotal;
+              knownCostItems++;
+              profitableItemsCount++;
+              rowStatus = 'profit';
+            } else {
+              totalRevenue += revenueTotal;
+              unknownCostItems++;
+              rowStatus = 'build_needed';
+            }
+          }
+        } else if (marketSource === 'market') {
+          if (boughtHere) {
+            rowStatus = 'bought_here';
+          } else {
+          const mi = marketItemByKey.get(key);
+          if (mi && Number(mi.SellPrice || 0) > 0) {
+            priceSource = 'market';
+            sellPrice = Number(mi.SellPrice);
+            revenueTotal = Math.round(sellPrice * cnt);
+            sellableItemsCount++;
+
+            if (hasCostBasis) {
+              netProfit = revenueTotal - costTotal;
+              profitPct = Number((((sellPrice - avgBuyPrice) / avgBuyPrice) * 100).toFixed(2));
+              totalRevenue += revenueTotal;
+              totalCostBasis += costTotal;
+              totalNetProfit += netProfit;
+              knownCostItems++;
+              if (netProfit > 0) { profitableItemsCount++; rowStatus = 'profit'; }
+              else if (netProfit < 0) { lossItemsCount++; rowStatus = 'loss'; }
+              else rowStatus = 'even';
+            } else if (isMined) {
+              netProfit = revenueTotal;
+              totalRevenue += revenueTotal;
+              totalNetProfit += revenueTotal;
+              knownCostItems++;
+              profitableItemsCount++;
+              rowStatus = 'mined';
+            } else {
+              totalRevenue += revenueTotal;
+              unknownCostItems++;
+              rowStatus = 'sellable';
+            }
+          } else {
+            rowStatus = 'no_demand';
+          }
+          }
+        }
       }
+
+      cargoRows.push({
+        key,
+        name,
+        count: cnt,
+        stolen,
+        isMission,
+        isLimpet,
+        isMined,
+        avgBuyPrice,
+        hasCostBasis,
+        costTotal,
+        sellPrice,
+        neededForBuild,
+        deliverableTonnes,
+        revenueTotal,
+        netProfit,
+        profitPct,
+        priceSource,
+        rowStatus,
+        boughtHere
+      });
     });
-    tradeLive.activeHoldings = syncedHoldings;
-    tradeLive.cargoCostBasisTotal = syncedHoldings.reduce((s, h) => s + h.totalCost, 0);
+
+    const totalProfitPct = totalCostBasis > 0 ? Number(((totalNetProfit / totalCostBasis) * 100).toFixed(2)) : null;
+    tradeLive.cargoRows = cargoRows;
+    tradeLive.dockedMarket = {
+      isDocked: isDockedNow,
+      source: marketSource,
+      needsMarketOpen: isDockedNow && marketSource === 'none',
+      stationName: curStationName || (marketMatchesDocked ? String(market.StationName || '') : (activeDepot ? activeDepot.stationName : '')),
+      marketId: curMarketId || (marketMatchesDocked && market.MarketID ? String(market.MarketID) : (activeDepot ? activeDepot.marketId : '')),
+      timestamp: activeDepot ? activeDepot.timestamp : (marketMatchesDocked ? (market.timestamp || '') : ''),
+      depotProgress: activeDepot ? Number(activeDepot.progress || 0) : null,
+      sellableItemsCount,
+      profitableItemsCount,
+      lossItemsCount,
+      totalRevenue,
+      totalCostBasis,
+      totalNetProfit,
+      totalProfitPct,
+      buildMatchTonnes,
+      hasKnownCostForAll: knownCostItems > 0 && unknownCostItems === 0
+    };
+
+    // CC-45B: Update persistent Market cache & build compact routeCache + Construction Supply Matches
+    if (marketMatchesDocked) {
+      const mChanged = upsertMarketInTradeCache(market, parsed.journal?.currentSystem || '', curStationName);
+      if (mChanged) saveTradeCacheToDisk();
+    }
+    const tc = getTradeCache();
+    const cachedMarketsCompact = Object.values(tc.markets)
+      .sort((a, b) => Number(b.updatedMs || 0) - Number(a.updatedMs || 0))
+      .slice(0, 12)
+      .map(m => ({
+        marketId: m.marketId,
+        stationName: m.stationName,
+        starSystem: m.starSystem,
+        updatedAt: m.updatedAt,
+        updatedMs: m.updatedMs,
+        items: Object.entries(m.items || {}).map(([k, it]) => [k, it.name, it.buyPrice, it.sellPrice, it.stock, it.demand])
+      }));
+    const cachedDepotsCompact = Object.values(tc.depots)
+      .sort((a, b) => (a.complete ? 1 : 0) - (b.complete ? 1 : 0) || Number(b.updatedMs || 0) - Number(a.updatedMs || 0))
+      .slice(0, 10)
+      .map(d => ({
+        marketId: d.marketId,
+        stationName: d.stationName,
+        starSystem: d.starSystem,
+        updatedAt: d.updatedAt,
+        updatedMs: d.updatedMs,
+        progress: Number(d.progress || 0),
+        complete: !!d.complete,
+        failed: !!d.failed,
+        resources: Object.entries(d.resources || {}).map(([k, r]) => [k, r.name, r.required, r.provided, r.remaining, r.payment])
+      }));
+
+    // Live Market-Highlight for Active Construction Depots when docked at a normal station
+    const buildSupplyMatches = [];
+    if (marketSource === 'market') {
+      const effCap = cargoCapacity > 0 ? cargoCapacity : 100;
+      Object.values(tc.depots).forEach(dep => {
+        if (!dep || dep.complete || dep.failed) return;
+        const matches = [];
+        Object.entries(dep.resources || {}).forEach(([k, res]) => {
+          if (!res || Number(res.remaining || 0) <= 0 || Number(res.payment || 0) <= 0) return;
+          const mi = marketItemByKey.get(k);
+          if (!mi || Number(mi.Stock || 0) <= 0 || Number(mi.BuyPrice || 0) <= 0) return;
+          const buyP = Number(mi.BuyPrice);
+          const payP = Number(res.payment);
+          const profitPerT = payP - buyP;
+          const profitPct = Number(((profitPerT / buyP) * 100).toFixed(2));
+          const loadable = Math.min(effCap, Number(mi.Stock), Number(res.remaining));
+          matches.push({
+            key: k,
+            name: res.name || cleanCommodityDisplayName(mi.Name, mi.Name_Localised),
+            buyPrice: buyP,
+            depotPay: payP,
+            profitPerTonne: profitPerT,
+            profitPct,
+            stock: Number(mi.Stock),
+            remaining: Number(res.remaining),
+            loadable,
+            fullHoldProfit: Math.round(profitPerT * loadable)
+          });
+        });
+        if (matches.length > 0) {
+          matches.sort((a, b) => b.fullHoldProfit - a.fullHoldProfit || b.profitPerTonne - a.profitPerTonne);
+          buildSupplyMatches.push({
+            depotMarketId: dep.marketId,
+            depotStation: dep.stationName,
+            depotSystem: dep.starSystem,
+            depotProgress: Number(dep.progress || 0),
+            totalMatchedTypes: matches.length,
+            matches: matches.slice(0, 8)
+          });
+        }
+      });
+      buildSupplyMatches.sort((a, b) => b.totalMatchedTypes - a.totalMatchedTypes);
+    }
+
+    const prevOtherMarketId = (tc.recentMarketIds || []).find(id => id && id !== curMarketId) || '';
+    tradeLive.routeCache = {
+      current: {
+        isDocked: isDockedNow,
+        source: marketSource,
+        marketId: curMarketId || (marketMatchesDocked && market.MarketID ? String(market.MarketID) : (activeDepot ? activeDepot.marketId : '')),
+        stationName: curStationName || (marketMatchesDocked ? String(market.StationName || '') : (activeDepot ? activeDepot.stationName : '')),
+        starSystem: String(parsed.journal?.currentSystem || ''),
+        timestamp: activeDepot ? activeDepot.timestamp : (marketMatchesDocked ? (market.timestamp || '') : '')
+      },
+      prevOtherMarketId,
+      markets: cachedMarketsCompact,
+      depots: cachedDepotsCompact,
+      buildSupplyMatches
+    };
   }
 
   const journalPayload = parsed.journal

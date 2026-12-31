@@ -1,8 +1,9 @@
 // js/setup_wizard.js
-// CC-14: First-Run Setup Wizard (3-step Pilots' Federation onboarding & reconfiguration modal)
+// CC-14: First-Run Setup Wizard (4-step Pilots' Federation onboarding & reconfiguration modal)
 // - Step 1: Auto-detect & verify Elite Dangerous Journal folder + native BROWSE (Electron dialog or Windows picker)
 // - Step 2: COVAS 5.1 Voice selection, volume/rate tuning & instant live voice test (unlocks audio)
-// - Step 3: User Data Storage (%APPDATA%\ED-Command-Center\ or local userdata\) overview + Save & Launch
+// - Step 3: Silent Community Data Uplink (EDDN / EDSM / Inara) + Anti-Snipe Vault
+// - Step 4: User Data Storage (%APPDATA%\ED-Command-Center\ or local userdata\) overview + Save & Launch
 
 (function initEdSetupWizard() {
   const isPopout = new URLSearchParams(window.location.search).get('popout') === '1';
@@ -20,7 +21,7 @@
     userDataDir: '',
     storageMode: 'LOCAL_USERDATA',
     isElectron: false,
-    version: '0.9.0-alpha.1',
+    version: '0.9.0-beta.3',
     browsing: false,
     verifying: false,
     saving: false,
@@ -639,7 +640,7 @@
         </div>
 
         <div style="font-size:11px; color:#9bb0c9; margin-bottom:12px; line-height:1.45;">
-          Select your preferred Windows Speech voice for real-time exploration, navigation, fuel, and tactical combat advisories. You can customize all 51 triggers anytime in <b>Settings → COVAS VOICE</b>.
+          Select your preferred Windows Speech voice for real-time exploration, navigation, fuel, and tactical combat advisories. You can customize all 54 triggers anytime in <b>Settings → COVAS VOICE</b>.
         </div>
 
         <div style="margin-bottom:12px;">
@@ -922,7 +923,7 @@
     wizardState.userDataDir = json.userDataDir || '';
     wizardState.storageMode = json.storageMode || 'LOCAL_USERDATA';
     wizardState.isElectron = !!json.isElectron;
-    wizardState.version = json.version || '0.9.0-alpha.1';
+    wizardState.version = json.version || '0.9.0-beta.3';
   }
 
   async function checkFirstRunSetupBeforeBoot(proceedToBootFn) {

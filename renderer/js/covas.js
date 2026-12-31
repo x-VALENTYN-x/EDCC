@@ -60,11 +60,14 @@ const COVAS_V4_DEFAULTS = {
     matFull: true,
     limpetsLow: true,
 
-    // 5. Flight Ops & Docking (4)
+    // 5. Flight Ops, Docking & Trade (6)
     startupBriefing: true,
     stationVicinity: true,
     dockingPad: true,
     shipSystems: false,
+    dockProfitCheck: true,
+    tradeProfitRecap: true,
+    tradeBetterMargin: true,
 
     // 6. Combat & Tactical (8)
     shieldsOffline: true,
@@ -84,7 +87,7 @@ const COVAS_V4_DEFAULTS = {
   }
 };
 
-// 7 Logical Collapsible Categories (51 triggers total)
+// 7 Logical Collapsible Categories (54 triggers total)
 const COVAS_CATEGORY_DEFS = [
   {
     id: 'exploration',
@@ -151,13 +154,16 @@ const COVAS_CATEGORY_DEFS = [
   },
   {
     id: 'ops',
-    title: 'FLIGHT OPS & DOCKING',
-    desc: 'Startup welcome briefing, station vicinity drop, landing pad assignment & dock/undock',
+    title: 'FLIGHT OPS, DOCKING & TRADE',
+    desc: 'Startup briefing, station vicinity, landing pad, dock/undock, docked cargo profit check & sale/build recaps',
     items: [
       ['startupBriefing', 'Welcome Greeting & Startup Briefing'],
       ['stationVicinity', 'Station / Settlement Vicinity'],
       ['dockingPad', 'Docking Pad Number Reminder'],
-      ['shipSystems', 'Docked / Undocked Confirmations']
+      ['shipSystems', 'Docked / Undocked Confirmations'],
+      ['dockProfitCheck', 'Docked Cargo Profit Check (Market / Build)'],
+      ['tradeProfitRecap', 'Cargo Sale & Build Delivery Profit Recap'],
+      ['tradeBetterMargin', 'Better Profit Commodity Alert (Trade Loop)']
     ]
   },
   {
@@ -233,7 +239,7 @@ const COVAS_PROFILE_DEFS = {
     title: 'HGE farming, ring hotspots, material bin caps, limpets & survival',
     keys: [
       'startupBriefing', 'navBeaconScan', 'hgeDetected', 'ringHotspots', 'miningProspector', 'geoMiningFound', 'matFull',
-      'limpetsLow', 'stationVicinity', 'dockingPad', 'nonScoopable', 'routeComplete',
+      'limpetsLow', 'stationVicinity', 'dockingPad', 'dockProfitCheck', 'tradeProfitRecap', 'tradeBetterMargin', 'nonScoopable', 'routeComplete',
       'lowFuel', 'shieldsOffline', 'hullIntegrity', 'heatWarning', 'interdiction', 'lawAlert'
     ]
   },
@@ -248,7 +254,7 @@ const COVAS_PROFILE_DEFS = {
   },
   all: {
     label: 'ALL',
-    title: 'Enable all 51 COVAS voice triggers',
+    title: 'Enable all 54 COVAS voice triggers',
     keys: 'ALL'
   },
   none: {
@@ -335,6 +341,11 @@ const _covasState = {
   lastMeritsTs: '',
   lastMatFullTs: '',
   lastProspectedTs: '',
+  lastDockProfitKey: '',
+  seenTradeRunIds: new Set(),
+  pendingTradeRecap: [],
+  tradeRecapTimer: null,
+  lastBetterMarginKey: '',
   lastVicinityTs: '',
   lastFootfallTs: '',
   lastNextJumpWarnKey: '',
@@ -1071,7 +1082,7 @@ function testCovasV2Sample(mode = 'voice') {
   } else if (mode === 'tactical') {
     covasSpeakNow('Warning. Hull integrity at fifty percent. Target shields offline.', 'danger');
   } else {
-    covasSpeakNow('COVAS online. All 51 voice telemetry channels including startup briefing and career record tracking are armed.', 'info');
+    covasSpeakNow('COVAS online. All 54 voice telemetry channels including startup briefing and career record tracking are armed.', 'info');
   }
 }
 
@@ -1261,6 +1272,20 @@ function testCovasTrigger(evKey) {
       'Docked at Jameson Memorial.',
       'Touchdown confirmed at Jameson Memorial, Commander.',
       'Departed Jameson Memorial.'
+    ],
+    dockProfitCheck: [
+      'Market synced. Profitable sale available here: estimated net profit 1.4 million credits, plus 18 percent.',
+      'Construction depot synced. 720 tonnes in hold match build requirements for an estimated net profit of 420 thousand credits.',
+      'Caution. Current market prices are below purchase cost: estimated net loss 65 thousand credits, minus 6 percent.'
+    ],
+    tradeProfitRecap: [
+      'Station build delivery complete: 720 tonnes delivered for a net profit of 420 thousand credits, plus 14 percent.',
+      'Cargo sold: 500 tonnes for a net profit of 1.2 million credits, plus 22 percent.',
+      'Cargo sold: 120 tonnes at a net loss of 48 thousand credits, minus 5 percent.'
+    ],
+    tradeBetterMargin: [
+      'Trade advisory. Titanium now yields 420 credits per tonne more than Steel on this route, estimated 1.9 million credits per load.',
+      'Higher profit commodity available on this loop: Silver offers plus 350 credits per tonne over your selected cargo.'
     ],
     systemStanding: [
       'Caution. You are affiliated with a Power considered hostile in this system.',
@@ -1985,6 +2010,14 @@ function runCovasV3Engine(payload) {
     _covasState.lastMeritsTs = j.lastMeritsEvent?.timestamp || '';
     _covasState.lastMatFullTs = j.lastMaterialFull?.timestamp || '';
     _covasState.lastProspectedTs = j.mining?.lastProspected?.timestamp || '';
+    const initDm = j.trade?.dockedMarket;
+    _covasState.lastDockProfitKey = (initDm && initDm.isDocked && initDm.source !== 'none')
+      ? `${initDm.marketId || initDm.stationName}|${initDm.source}`
+      : '';
+    const initBm = typeof window.evaluateTradeRouteBetterMargin === 'function' ? window.evaluateTradeRouteBetterMargin(payload) : null;
+    _covasState.lastBetterMarginKey = initBm ? initBm.alertKey : '';
+    _covasState.seenTradeRunIds.clear();
+    (j.trade?.recentRuns || []).forEach(r => { if (r && r.runId) _covasState.seenTradeRunIds.add(r.runId); });
     _covasState.lastVicinityTs = j.lastVicinity?.timestamp || '';
     _covasState.lastFootfallTs = j.lastFootfallEvent?.timestamp || '';
     _covasState.lastNextJumpWarnKey = nextHop ? `${curSys}|${nextHop.StarSystem}` : '';
@@ -2367,6 +2400,120 @@ function runCovasV3Engine(payload) {
         ]);
         covasSpeak(mMsg, `mine_high_${prosp.timestamp}`, 3500, false, 'info');
       }
+    }
+  }
+
+  // 8b. DOCKED CARGO PROFIT CHECK (LIVE MARKET.JSON OR COLONISATION CONSTRUCTION DEPOT)
+  const dm = j.trade?.dockedMarket || null;
+  if (!dm || !dm.isDocked) {
+    _covasState.lastDockProfitKey = '';
+  } else if (dm.source !== 'none') {
+    const dpKey = `${dm.marketId || dm.stationName}|${dm.source}`;
+    if (dpKey !== _covasState.lastDockProfitKey) {
+      const hasRelevantCargo = dm.source === 'depot'
+        ? (Number(dm.buildMatchTonnes || 0) > 0)
+        : (Number(dm.sellableItemsCount || 0) > 0);
+      if (hasRelevantCargo) {
+        _covasState.lastDockProfitKey = dpKey;
+        if (evCfg.dockProfitCheck) {
+          let dpMsg = '';
+          let dpLvl = 'info';
+          if (dm.source === 'depot') {
+            const tMatch = Number(dm.buildMatchTonnes || 0);
+            if (dm.hasKnownCostForAll && Number(dm.totalCostBasis || 0) > 0) {
+              const net = Number(dm.totalNetProfit || 0);
+              const pctBit = dm.totalProfitPct !== null ? `, ${dm.totalProfitPct >= 0 ? 'plus' : 'minus'} ${Math.round(Math.abs(dm.totalProfitPct))} percent` : '';
+              if (net > 0) {
+                dpMsg = `Construction depot synced. ${tMatch} tonnes in hold match build requirements for an estimated net profit of ${covasFmtCreditsSpeech(net)}${pctBit}.`;
+              } else if (net < 0) {
+                dpMsg = `Caution. Construction depot requires ${tMatch} tonnes from your hold, at an estimated net loss of ${covasFmtCreditsSpeech(Math.abs(net))}${pctBit}.`;
+                dpLvl = 'warn';
+              } else {
+                dpMsg = `Construction depot synced. ${tMatch} tonnes in hold match build requirements at break-even.`;
+              }
+            } else {
+              dpMsg = `Construction depot synced. ${tMatch} tonnes in hold match build requirements, paying ${covasFmtCreditsSpeech(dm.totalRevenue)}.`;
+            }
+          } else {
+            if (Number(dm.totalCostBasis || 0) > 0) {
+              const net = Number(dm.totalNetProfit || 0);
+              const pctBit = dm.totalProfitPct !== null ? `, ${dm.totalProfitPct >= 0 ? 'plus' : 'minus'} ${Math.round(Math.abs(dm.totalProfitPct))} percent` : '';
+              if (net > 0) {
+                dpMsg = `Market synced. Profitable sale available here: estimated net profit ${covasFmtCreditsSpeech(net)}${pctBit}.`;
+              } else if (net < 0) {
+                dpMsg = `Caution. Current market prices are below purchase cost: estimated net loss ${covasFmtCreditsSpeech(Math.abs(net))}${pctBit}.`;
+                dpLvl = 'warn';
+              } else {
+                dpMsg = 'Market synced. Current cargo breaks even at this station.';
+              }
+            } else if (Number(dm.totalRevenue || 0) > 0) {
+              dpMsg = `Market synced. Current cargo can be sold here for ${covasFmtCreditsSpeech(dm.totalRevenue)}.`;
+            }
+          }
+          if (dpMsg) covasSpeak(dpMsg, `dock_prof_${dpKey}`, 15000, false, dpLvl);
+        }
+      }
+    }
+  }
+
+  // 8c. POST-SALE & STATION BUILD DELIVERY PROFIT RECAP (1.6s DEBOUNCE)
+  const tradeRuns = Array.isArray(j.trade?.recentRuns) ? j.trade.recentRuns : [];
+  const freshTradeSales = [];
+  for (let ri = tradeRuns.length - 1; ri >= 0; ri--) {
+    const r = tradeRuns[ri];
+    if (!r || !r.runId || (r.type !== 'SELL' && r.type !== 'BUILD')) continue;
+    if (_covasState.seenTradeRunIds.has(r.runId)) continue;
+    _covasState.seenTradeRunIds.add(r.runId);
+    freshTradeSales.push(r);
+  }
+  if (freshTradeSales.length > 0 && evCfg.tradeProfitRecap) {
+    _covasState.pendingTradeRecap.push(...freshTradeSales);
+    if (_covasState.tradeRecapTimer) clearTimeout(_covasState.tradeRecapTimer);
+    _covasState.tradeRecapTimer = setTimeout(() => {
+      _covasState.tradeRecapTimer = null;
+      const batch = _covasState.pendingTradeRecap.splice(0);
+      if (batch.length === 0 || !(covasV2Config.events && covasV2Config.events.tradeProfitRecap)) return;
+
+      const totalT = batch.reduce((s, x) => s + Number(x.count || 0), 0);
+      const totalRev = batch.reduce((s, x) => s + Number(x.total || 0), 0);
+      const totalCost = batch.reduce((s, x) => s + Number(x.costBasis || 0), 0);
+      const totalProf = batch.reduce((s, x) => s + Number(x.profit || 0), 0);
+      const allBuild = batch.every(x => x.type === 'BUILD');
+      const anyBuild = batch.some(x => x.type === 'BUILD');
+      const allKnownCost = batch.every(x => !!x.hasCostBasis);
+      const lead = allBuild ? 'Station build delivery complete' : (anyBuild ? 'Cargo delivery complete' : 'Cargo sold');
+      const verb = allBuild ? 'delivered' : 'sold';
+
+      let msg = '';
+      let lvl = 'info';
+      if (allKnownCost && (totalCost > 0 || totalRev > 0)) {
+        const pct = totalCost > 0 ? Math.round((totalProf / totalCost) * 100) : null;
+        const pctBit = pct !== null ? `, ${pct >= 0 ? 'plus' : 'minus'} ${Math.abs(pct)} percent` : '';
+        if (totalProf > 0) {
+          msg = `${lead}: ${totalT} tonnes ${verb} for a net profit of ${covasFmtCreditsSpeech(totalProf)}${pctBit}.`;
+        } else if (totalProf < 0) {
+          msg = `${lead}: ${totalT} tonnes ${verb} at a net loss of ${covasFmtCreditsSpeech(Math.abs(totalProf))}${pctBit}.`;
+          lvl = 'warn';
+        } else {
+          msg = `${lead}: ${totalT} tonnes ${verb} at break-even.`;
+        }
+      } else if (totalRev > 0) {
+        msg = `${lead}: ${totalT} tonnes ${verb} for ${covasFmtCreditsSpeech(totalRev)}.`;
+      } else {
+        msg = `${lead}: ${totalT} tonnes ${verb}.`;
+      }
+      covasSpeak(msg, '', 0, false, lvl);
+    }, 1600);
+  }
+
+  // 8d. TRADE LOOP BETTER MARGIN ALERT (WHEN A NEW COMMODITY BEATS SELECTED BY >= 100 CR/t)
+  if (evCfg.tradeBetterMargin && typeof window.evaluateTradeRouteBetterMargin === 'function') {
+    const bm = window.evaluateTradeRouteBetterMargin(payload);
+    if (bm && bm.alertKey && bm.alertKey !== _covasState.lastBetterMarginKey) {
+      _covasState.lastBetterMarginKey = bm.alertKey;
+      const estBit = bm.bestFullProfit > 0 ? `, estimated ${covasFmtCreditsSpeech(bm.bestFullProfit)} per load` : '';
+      const bmMsg = `Trade advisory. ${bm.bestName} now yields ${bm.deltaPerT.toLocaleString()} credits per tonne more than ${bm.currentName} on this route${estBit}.`;
+      covasSpeak(bmMsg, `bm_${bm.alertKey}`, 20000, false, 'info');
     }
   }
 
@@ -4027,7 +4174,7 @@ function buildCovasV2SettingsHtml() {
       <div class="visual-control-card" style="padding:5px 9px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px; font-family:monospace; font-size:10px;">
           <span style="color:var(--ed-highlight); font-weight:bold; letter-spacing:1px;">LIVE COVAS VOICE LOG (SESSION)</span>
-          <span style="color:#7789a0;">${isCovasPopoutMuted() ? '○ Muted in Pop-Out window (plays in main window)' : '● 7 Categories · 51 Triggers · Click ▶ to Preview'}</span>
+          <span style="color:#7789a0;">${isCovasPopoutMuted() ? '○ Muted in Pop-Out window (plays in main window)' : '● 7 Categories · 54 Triggers · Click ▶ to Preview'}</span>
         </div>
         <div id="covasLiveLogBox" style="font-family:monospace; font-size:10.5px; line-height:1.35; max-height:54px; overflow-y:auto;">
           ${buildCovasLogHtml()}

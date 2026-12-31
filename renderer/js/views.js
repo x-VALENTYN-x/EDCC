@@ -142,7 +142,7 @@ const DASHBOARD_WIDGET_GROUPS = [
     { key: 'navigation', title: 'NAVIGATION & EXPLORATION' },
     { key: 'combat', title: 'COMBAT, SIGNALS & LAW' },
     { key: 'industry', title: 'CARGO, MINING, TRADE & PASSENGERS' },
-    { key: 'comms', title: 'COMMS & SESSION' }
+    { key: 'comms', title: 'COMMS & LOGS' }
 ];
 
 const DASHBOARD_WIDGETS = [
@@ -165,12 +165,12 @@ const DASHBOARD_WIDGETS = [
     // Cargo, Mining, Trade & Passengers
     { id: 'panelCargo', title: 'Inventory', group: 'industry', archetype: 'tall', defaultOn: true, desc: 'Cargo, Engineering Materials (max caps), Encoded Data & Odyssey locker.' },
     { id: 'panelMining', title: 'Mining Ops', group: 'industry', archetype: 'wide', defaultOn: false, desc: 'Live Prospector scanner (mineral %, Core motherlodes), Refinery bins, Limpet counter with low warning, T/hr, Cargo Est. & system Ring Hotspots.' },
-    { id: 'panelHauling', title: 'Hauling & Trade', group: 'industry', archetype: 'wide', defaultOn: false, desc: 'Cargo Hold fill gauge, Break-Even purchase price, live profit/ton & net profit, recent market trades & active Delivery contracts.' },
+    { id: 'panelHauling', title: 'Trade Ledger', group: 'industry', archetype: 'wide', defaultOn: false, desc: 'Revenue, CR spent, net profit, ROI %, cargo hold fill gauge, onboard cargo margins, recent market & build transactions & active Delivery contracts.' },
+    { id: 'panelTradeRoute', title: 'Trade Route', group: 'industry', archetype: 'wide', defaultOn: false, desc: 'FROM/TO & Loop (A <-> B) trade planner with 1-click Copy, Most-Profitable commodity selector, Return-Cargo top-3 matcher, Construction Depot market highlights & better-margin alerts.' },
     { id: 'panelPassengers', title: 'Passenger Manifest', group: 'industry', archetype: 'wide', defaultOn: false, desc: 'Fitted cabin seats, onboard passenger groups, VIP / Wanted / Secretive scan alerts, destinations & payouts.' },
 
-    // Comms & Session
-    { id: 'panelComms', title: 'Comms & COVAS Log', group: 'comms', archetype: 'wide', defaultOn: true, desc: 'Live journal event feed & spoken COVAS transcripts (ALL / LOGS / COVAS).' },
-    { id: 'panelMiniSession', title: 'Session Ledger', group: 'comms', archetype: 'compact', defaultOn: false, desc: 'Compact session summary: Bounties, Bonds, Unsold Carto, Exo & Merits.' }
+    // Comms & Logs
+    { id: 'panelComms', title: 'Comms & COVAS Log', group: 'comms', archetype: 'wide', defaultOn: true, desc: 'Live journal event feed & spoken COVAS transcripts (ALL / LOGS / COVAS).' }
 ];
 window.DASHBOARD_WIDGETS = DASHBOARD_WIDGETS;
 
@@ -178,7 +178,7 @@ const DASHBOARD_WIDGET_PRESETS = {
     default: ['panelStatus', 'panelComms', 'panelNav', 'panelTarget', 'panelCargo'],
     explorer: ['panelStatus', 'panelNav', 'panelMiniExplorer', 'panelExobio', 'panelOrrery', 'panelVariometer'],
     combat: ['panelStatus', 'panelTarget', 'panelLaw', 'panelMiniHge', 'panelComms', 'panelNav'],
-    hauling: ['panelStatus', 'panelNav', 'panelHauling', 'panelCargo', 'panelComms'],
+    hauling: ['panelStatus', 'panelNav', 'panelHauling', 'panelTradeRoute', 'panelCargo', 'panelComms'],
     passengers: ['panelStatus', 'panelNav', 'panelPassengers', 'panelLaw', 'panelComms'],
     mining: ['panelStatus', 'panelNav', 'panelMining', 'panelCargo', 'panelComms'],
     missions: ['panelStatus', 'panelNav', 'panelMissions', 'panelTarget', 'panelLaw', 'panelComms'],
@@ -215,7 +215,7 @@ const DEFAULT_HUD_FLIGHT_MODES = [
         id: 'hauling',
         label: 'HAULING',
         builtIn: true,
-        widgets: ['panelStatus', 'panelNav', 'panelHauling', 'panelCargo', 'panelComms'],
+        widgets: ['panelStatus', 'panelNav', 'panelHauling', 'panelTradeRoute', 'panelCargo', 'panelComms'],
         subTabs: { invTab: 'cargo', commsTab: 'logs', miniExpTab: 'all' }
     },
     {
@@ -3303,10 +3303,12 @@ function resetDashHaulingRun() {
     const prev = getDashMtBaseline() || {};
     const snap = {
         ...prev,
+        tradeJournalFile: String(t.journalFile || ''),
         tradeResetAtMs: Date.now(),
         sessionProfit: Number(t.sessionProfit || 0),
         sessionRevenue: Number(t.sessionRevenue || 0),
         sessionSpent: Number(t.sessionSpent || 0),
+        sessionCostBasisSold: Number(t.sessionCostBasisSold || 0),
         sessionTonnesSold: Number(t.sessionTonnesSold || 0),
         sessionTonnesBought: Number(t.sessionTonnesBought || 0)
     };
@@ -3544,101 +3546,192 @@ function renderDashMiningPanel(payload) {
 }
 window.renderDashMiningPanel = renderDashMiningPanel;
 
+function trFmtShortStation(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '—';
+    return s
+        .replace(/^Planetary Construction Site:\s*/i, 'CS: ')
+        .replace(/^Orbital Construction Site:\s*/i, 'CS: ')
+        .replace(/^System Colonisation Ship\s*/i, 'ColShip ');
+}
+
 function renderDashHaulingPanel(payload) {
     if (!dashWidgetsState.panelHauling) return;
     const bodyEl = document.getElementById('dashHaulingBody');
+    const fixedTopEl = document.getElementById('dashHaulingFixedTop');
     if (!bodyEl) return;
 
     const j = (payload && payload.journal) || (typeof cachedJournalState !== 'undefined' ? cachedJournalState : {});
     const t = j.trade || {};
+    const dm = t.dockedMarket || { isDocked: false, source: 'none', needsMarketOpen: false };
+    const cargoRows = (Array.isArray(t.cargoRows) ? t.cargoRows : []).filter(r => !r.isLimpet);
 
     let base = getDashMtBaseline();
-    if (base && Number(t.sessionTonnesSold || 0) < Number(base.sessionTonnesSold || 0)) {
-        base = { ...base, sessionProfit: 0, sessionRevenue: 0, sessionSpent: 0, sessionTonnesSold: 0, sessionTonnesBought: 0, tradeResetAtMs: 0 };
+    const curJFile = String(t.journalFile || '');
+    const staleBase = !base || !base.tradeJournalFile ||
+        (curJFile && base.tradeJournalFile !== curJFile) ||
+        Number(t.sessionTonnesSold || 0) < Number(base.sessionTonnesSold || 0) ||
+        Number(t.sessionTonnesBought || 0) < Number(base.sessionTonnesBought || 0) ||
+        Number(t.sessionRevenue || 0) < Number(base.sessionRevenue || 0) ||
+        Number(t.sessionSpent || 0) < Number(base.sessionSpent || 0);
+    if (staleBase) {
+        base = {
+            ...(base || {}),
+            tradeJournalFile: curJFile,
+            sessionProfit: 0,
+            sessionRevenue: 0,
+            sessionSpent: 0,
+            sessionCostBasisSold: 0,
+            sessionTonnesSold: 0,
+            sessionTonnesBought: 0,
+            tradeResetAtMs: 0
+        };
     }
 
-    const tradeProfitRun = Number(t.sessionProfit || 0) - Number(base?.sessionProfit || 0);
-    const tradeSoldRun = Math.max(0, Number(t.sessionTonnesSold || 0) - Number(base?.sessionTonnesSold || 0));
-    const tradeBoughtRun = Math.max(0, Number(t.sessionTonnesBought || 0) - Number(base?.sessionTonnesBought || 0));
-    const avgProfitPerT = tradeSoldRun > 0 ? Math.round(tradeProfitRun / tradeSoldRun) : 0;
-    const cargoBasis = Number(t.cargoCostBasisTotal || 0);
-    const holdings = Array.isArray(t.activeHoldings) ? t.activeHoldings : [];
+    const tradeRevRun = Math.max(0, Number(t.sessionRevenue || 0) - Number(base.sessionRevenue || 0));
+    const tradeSpentRun = Math.max(0, Number(t.sessionSpent || 0) - Number(base.sessionSpent || 0));
+    const tradeProfitRun = Number(t.sessionProfit || 0) - Number(base.sessionProfit || 0);
+    const tradeCostSoldRun = Math.max(0, Number(t.sessionCostBasisSold || 0) - Number(base.sessionCostBasisSold || 0));
+    const tradeSoldRun = Math.max(0, Number(t.sessionTonnesSold || 0) - Number(base.sessionTonnesSold || 0));
+    const tradeBoughtRun = Math.max(0, Number(t.sessionTonnesBought || 0) - Number(base.sessionTonnesBought || 0));
+
     const cargoUsed = Number(t.cargoUsed || 0);
     const cargoCap = Number(t.cargoCapacity || 0);
     const missionCargoT = Number(t.missionCargoTonnes || 0);
 
-    const holdBadge = document.getElementById('haulingHoldBadge');
-    if (holdBadge) {
-        holdBadge.className = `ed-badge ${cargoCap > 0 && cargoUsed >= cargoCap ? 'warn' : (cargoUsed > 0 ? 'info' : '')}`;
-        holdBadge.innerText = cargoCap > 0 ? `HOLD: ${cargoUsed}/${cargoCap} T` : `HOLD: ${cargoUsed} T`;
-    }
-    const statusBadge = document.getElementById('haulingStatusBadge');
-    if (statusBadge) {
-        if (tradeProfitRun > 0) {
-            statusBadge.className = 'ed-badge ok';
-            statusBadge.innerText = `+${dashFmtCR(tradeProfitRun)}`;
-        } else if (tradeProfitRun < 0) {
-            statusBadge.className = 'ed-badge danger';
-            statusBadge.innerText = `-${dashFmtCR(Math.abs(tradeProfitRun))}`;
-        } else if (holdings.length > 0 || cargoUsed > 0) {
-            statusBadge.className = 'ed-badge warn';
-            statusBadge.innerText = 'LOADED';
-        } else {
-            statusBadge.className = 'ed-badge info';
-            statusBadge.innerText = 'STANDBY';
-        }
-    }
-
     const profitCol = tradeProfitRun > 0 ? 'var(--ed-green)' : (tradeProfitRun < 0 ? 'var(--ed-red)' : '#dce6f2');
     const profitSign = tradeProfitRun > 0 ? '+' : (tradeProfitRun < 0 ? '-' : '');
 
-    // 1. Hauling & Trade KPI Row
+    let totalPctVal = null;
+    if (tradeCostSoldRun > 0) {
+        totalPctVal = (tradeProfitRun / tradeCostSoldRun) * 100;
+    } else if (tradeSpentRun > 0 && tradeRevRun > 0) {
+        totalPctVal = (tradeProfitRun / tradeSpentRun) * 100;
+    }
+    const pctCol = totalPctVal === null
+        ? '#9bb0c9'
+        : (totalPctVal > 0 ? 'var(--ed-green)' : (totalPctVal < 0 ? 'var(--ed-red)' : '#dce6f2'));
+    const pctDisplay = totalPctVal === null
+        ? '0.00%'
+        : `${totalPctVal > 0 ? '+' : ''}${totalPctVal.toFixed(2)}%`;
+
+    const kpiTitleStyle = 'display:inline-block; color:#ffffff; font-weight:bold; font-size:11px; letter-spacing:0.9px; border-bottom:1px solid rgba(255,255,255,0.52); padding-bottom:2px; margin-bottom:4px;';
+
+    // 1. Fixed 4-KPI Bar (REVENUE | CR SPENT | NET PROFIT | TOTAL %)
     const tradeKpiHtml = `
-        <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:5px; margin-bottom:6px;">
-            <div class="mini-kpi-box" style="padding:4px 6px;">
-                <div class="mini-kpi-label">NET PROFIT</div>
-                <div style="color:${profitCol}; font-weight:bold; font-size:12px;">${profitSign}${dashFmtCR(Math.abs(tradeProfitRun))}</div>
+        <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:6px; margin-bottom:7px;">
+            <div class="mini-kpi-box" style="padding:6px 8px;" title="Total revenue (omzet) from Market sales & Station Build deliveries">
+                <div style="${kpiTitleStyle}">REVENUE</div>
+                <div style="color:var(--ed-highlight); font-weight:bold; font-size:14.5px; line-height:1.2;">${tradeRevRun > 0 ? `+${dashFmtCR(tradeRevRun)}` : '0 CR'}</div>
+                <div style="font-size:11px; color:#9bb0c9; margin-top:2px;">${tradeSoldRun.toLocaleString()} T deliv</div>
             </div>
-            <div class="mini-kpi-box" style="padding:4px 6px;">
-                <div class="mini-kpi-label">PROFIT / T</div>
-                <div style="color:${avgProfitPerT >= 0 ? 'var(--ed-highlight)' : 'var(--ed-red)'}; font-weight:bold; font-size:12px;">${tradeSoldRun > 0 ? `${avgProfitPerT >= 0 ? '+' : ''}${dashFmtCR(avgProfitPerT)}` : '—'}</div>
+            <div class="mini-kpi-box" style="padding:6px 8px;" title="Total credits spent purchasing cargo">
+                <div style="${kpiTitleStyle}">CR SPENT</div>
+                <div style="color:var(--ed-orange); font-weight:bold; font-size:14.5px; line-height:1.2;">${tradeSpentRun > 0 ? `-${dashFmtCR(tradeSpentRun)}` : '0 CR'}</div>
+                <div style="font-size:11px; color:#9bb0c9; margin-top:2px;">${tradeBoughtRun.toLocaleString()} T bought</div>
             </div>
-            <div class="mini-kpi-box" style="padding:4px 6px;">
-                <div class="mini-kpi-label">SOLD / BOUGHT</div>
-                <div style="color:#fff; font-weight:bold; font-size:12px;">${tradeSoldRun} / ${tradeBoughtRun} T</div>
+            <div class="mini-kpi-box" style="padding:6px 8px;" title="Net profit or loss across Market sales & Station Build deliveries">
+                <div style="${kpiTitleStyle}">NET PROFIT</div>
+                <div style="color:${profitCol}; font-weight:bold; font-size:14.5px; line-height:1.2;">${profitSign}${dashFmtCR(Math.abs(tradeProfitRun))}</div>
+                <div style="font-size:11px; color:#9bb0c9; margin-top:2px;">${tradeSoldRun > 0 ? `${Math.round(tradeProfitRun / tradeSoldRun) >= 0 ? '+' : ''}${dashFmtCR(Math.round(tradeProfitRun / tradeSoldRun))}/t` : '—'}</div>
             </div>
-            <div class="mini-kpi-box" style="padding:4px 6px;" title="Invested credits currently sitting in your Cargo Hold">
-                <div class="mini-kpi-label">HOLD BASIS</div>
-                <div style="color:var(--ed-orange); font-weight:bold; font-size:12px;">${cargoBasis > 0 ? dashFmtCR(cargoBasis) : '0 CR'}</div>
+            <div class="mini-kpi-box" style="padding:6px 8px;" title="Total return percentage (profit / cost of delivered cargo)">
+                <div style="${kpiTitleStyle}">TOTAL %</div>
+                <div style="color:${pctCol}; font-weight:bold; font-size:14.5px; line-height:1.2;">${pctDisplay}</div>
+                <div style="font-size:11px; color:#9bb0c9; margin-top:2px;">${totalPctVal === null ? 'no sales' : (totalPctVal >= 0 ? 'profit' : 'loss')}</div>
             </div>
         </div>
     `;
 
-    // 2. Cargo Hold Capacity Gauge
+    // 2. Fixed Cargo Hold Capacity Gauge
     let cargoGaugeHtml = '';
     if (cargoCap > 0 || cargoUsed > 0) {
         const pct = cargoCap > 0 ? Math.min(100, Math.round((cargoUsed / cargoCap) * 100)) : 0;
         const freeT = Math.max(0, cargoCap - cargoUsed);
         const barCol = pct >= 98 ? 'var(--ed-orange)' : (pct >= 75 ? 'var(--ed-highlight)' : 'var(--ed-green)');
         cargoGaugeHtml = `
-            <div style="padding:5px 7px; margin-bottom:6px; background:rgba(0,0,0,0.44); border:1px solid var(--ed-border);">
-                <div style="display:flex; justify-content:space-between; font-size:10px; margin-bottom:3px;">
-                    <span style="color:#9bb0c9;">CARGO HOLD: <b style="color:#fff;">${cargoUsed}${cargoCap > 0 ? ` / ${cargoCap}` : ''} T</b>${missionCargoT > 0 ? ` <span style="color:var(--ed-orange);">(${missionCargoT}T mission)</span>` : ''}</span>
+            <div style="padding:6px 8px; margin-bottom:7px; background:rgba(0,0,0,0.46); border:1px solid var(--ed-border); font-size:var(--ed-fs-table);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                    <span style="color:#b7c4d4;">CARGO HOLD: <b style="color:#fff;">${cargoUsed}${cargoCap > 0 ? ` / ${cargoCap}` : ''} T</b>${missionCargoT > 0 ? ` <span style="color:var(--ed-orange);">(${missionCargoT}T mission)</span>` : ''}</span>
                     ${cargoCap > 0 ? `<span style="color:${barCol}; font-weight:bold;">${freeT} T FREE (${pct}%)</span>` : ''}
                 </div>
-                ${cargoCap > 0 ? `<div class="ed-bar-track" style="height:5px;"><div class="ed-bar-fill" style="width:${pct}%; background:${barCol};"></div></div>` : ''}
+                ${cargoCap > 0 ? `<div class="ed-bar-track" style="height:6px;"><div class="ed-bar-fill" style="width:${pct}%; background:${barCol};"></div></div>` : ''}
             </div>
         `;
     }
 
-    // 3. Active Hauling / Delivery / Source Missions
+    // 3. Scrollable: Clean Onboard Cargo Table (zero duplicate text)
+    let liveCargoHtml = '';
+    if (cargoRows.length > 0) {
+        const dockedEstSummary = (dm.isDocked && dm.source !== 'none' && dm.totalCostBasis > 0 && dm.totalProfitPct !== null)
+            ? ` · <b style="color:${dm.totalNetProfit >= 0 ? 'var(--ed-green)' : 'var(--ed-red)'};">${dm.totalNetProfit >= 0 ? '+' : '-'}${dashFmtCR(Math.abs(dm.totalNetProfit))} (${dm.totalProfitPct >= 0 ? '+' : ''}${Number(dm.totalProfitPct).toFixed(2)}%)</b>`
+            : '';
+        const hdrRight = dm.source === 'depot'
+            ? `<span style="color:var(--ed-highlight); font-weight:bold;">BUILD DEPOT${dockedEstSummary}</span>`
+            : (dm.source === 'market'
+                ? `<span style="color:var(--ed-green); font-weight:bold;">LIVE MARKET${dockedEstSummary}</span>`
+                : (dm.needsMarketOpen
+                    ? `<span style="color:var(--ed-warning); font-weight:bold;">OPEN MARKET TO SYNC</span>`
+                    : `<span style="color:#9bb0c9;">IN FLIGHT</span>`));
+
+        const rowsHtml = cargoRows.map(r => {
+            const buyCell = r.hasCostBasis ? `${r.avgBuyPrice.toLocaleString()}/t` : (r.isMined ? 'MINED' : (r.isMission ? 'MISSION' : '—'));
+            let marginCell = '';
+            if (r.profitPct !== null) {
+                const pctNum = Number(r.profitPct);
+                const pCol = pctNum > 0 ? 'var(--ed-green)' : (pctNum < 0 ? 'var(--ed-red)' : '#dce6f2');
+                const sgn = pctNum > 0 ? '+' : '';
+                const netStr = r.netProfit !== null ? ` (${r.netProfit >= 0 ? '+' : '-'}${dashFmtCR(Math.abs(r.netProfit))})` : '';
+                marginCell = `<span style="color:${pCol}; font-weight:bold;">${sgn}${pctNum.toFixed(2)}%${netStr}</span>`;
+            } else if (r.sellPrice > 0) {
+                marginCell = `<span style="color:var(--ed-highlight); font-weight:bold;">+${dashFmtCR(r.revenueTotal)}</span>`;
+            } else if (r.boughtHere) {
+                marginCell = `<span style="color:#9bb0c9;">BOUGHT HERE</span>`;
+            } else if (r.hasCostBasis) {
+                marginCell = `<span style="color:var(--ed-orange); font-weight:bold;">${dashFmtCR(r.costTotal)} CR</span>`;
+            } else {
+                marginCell = `<span style="color:#7789a0;">—</span>`;
+            }
+
+            return `
+                <tr style="border-bottom:1px solid rgba(255,255,255,0.06);">
+                    <td style="padding:4px 6px; color:#fff; font-weight:bold; max-width:170px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${dashEsc(r.name)}">${dashEsc(r.name)}</td>
+                    <td style="padding:4px 6px; color:#dce6f2; text-align:right; white-space:nowrap;">${r.count.toLocaleString()} T</td>
+                    <td style="padding:4px 6px; color:#9bb0c9; text-align:right; white-space:nowrap;">${buyCell}</td>
+                    <td style="padding:4px 6px; text-align:right; white-space:nowrap;">${marginCell}</td>
+                </tr>
+            `;
+        }).join('');
+
+        liveCargoHtml = `
+            <div style="margin-bottom:8px; padding:6px 8px; background:rgba(0,209,255,0.05); border:1px solid ${dm.source !== 'none' ? 'rgba(0,209,255,0.42)' : 'rgba(0,209,255,0.24)'};">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:11px; margin-bottom:5px;">
+                    <span style="color:#fff; font-weight:bold; letter-spacing:0.8px;">ONBOARD CARGO</span>
+                    ${hdrRight}
+                </div>
+                <table style="width:100%; border-collapse:collapse; font-family:monospace; font-size:var(--ed-fs-table);">
+                    <thead>
+                        <tr style="border-bottom:1px solid var(--ed-border); color:#9bb0c9; font-size:10.5px; text-align:left;">
+                            <th style="padding:3px 6px;">COMMODITY</th>
+                            <th style="padding:3px 6px; text-align:right;">QTY</th>
+                            <th style="padding:3px 6px; text-align:right;">AVG BUY</th>
+                            <th style="padding:3px 6px; text-align:right;">VALUE / MARGIN</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    // 4. Scrollable: Active Hauling Contracts
     const deliveryMissions = (Array.isArray(j.activeMissions) ? j.activeMissions : [])
         .filter(m => m && (m.category === 'DELIVERY' || (m.commodity && m.commodityCount > 0)));
     let delivHtml = '';
     if (deliveryMissions.length > 0) {
         delivHtml = `
-            <div style="margin-bottom:7px;">
-                <div style="font-size:9.5px; color:var(--ed-orange); font-weight:bold; letter-spacing:0.8px; margin-bottom:4px;">ACTIVE HAULING CONTRACTS (${deliveryMissions.length})</div>
+            <div style="margin-bottom:8px;">
+                <div style="font-size:11px; color:var(--ed-orange); font-weight:bold; letter-spacing:0.8px; margin-bottom:4px;">ACTIVE HAULING CONTRACTS (${deliveryMissions.length})</div>
                 <div style="display:flex; flex-direction:column; gap:4px;">
                     ${deliveryMissions.map(m => {
                         const deliv = Number(m.itemsDelivered || 0);
@@ -3646,19 +3739,19 @@ function renderDashHaulingPanel(payload) {
                         const pct = tot > 0 ? Math.min(100, Math.round((deliv / tot) * 100)) : 0;
                         const destStr = [m.destinationSystem, m.destinationStation || m.destinationSettlement].filter(Boolean).join(' · ');
                         const copyBtn = m.destinationSystem
-                            ? `<button type="button" class="btn btn-outline btn-small" style="padding:0 5px; font-size:9px; line-height:1.35;" onclick="dashCopyText('${encodeURIComponent(m.destinationSystem)}', this)" title="Copy destination system">COPY</button>`
+                            ? `<button type="button" class="btn btn-outline btn-small" style="padding:1px 6px; font-size:10px;" onclick="dashCopyText('${encodeURIComponent(m.destinationSystem)}', this)" title="Copy destination system">COPY</button>`
                             : '';
                         return `
-                            <div style="padding:5px 7px; background:rgba(255,113,0,0.08); border:1px solid rgba(255,113,0,0.38); border-left:3px solid var(--ed-orange);">
-                                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:10.5px;">
+                            <div style="padding:5px 8px; background:rgba(255,113,0,0.08); border:1px solid rgba(255,113,0,0.38); border-left:3px solid var(--ed-orange); font-size:var(--ed-fs-table);">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                                     <span style="color:#fff; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(m.commodity || m.name)}${tot > 0 ? ` <span style="color:var(--ed-highlight);">(${deliv > 0 ? `${deliv}/` : ''}${tot}T)</span>` : ''}</span>
                                     <span style="color:var(--ed-green); font-weight:bold; flex-shrink:0;">${m.reward > 0 ? `${dashFmtCR(m.reward)} CR` : '—'}</span>
                                 </div>
-                                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:2px; font-size:9.8px; color:#b8cde4;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:2px; font-size:11px; color:#b8cde4;">
                                     <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${destStr ? `⌖ ${dashEsc(destStr)}` : dashEsc(m.name)}</span>
                                     ${copyBtn}
                                 </div>
-                                ${deliv > 0 && tot > 0 ? `<div class="ed-bar-track" style="height:3px; margin-top:3px;"><div class="ed-bar-fill" style="width:${pct}%; background:var(--ed-highlight);"></div></div>` : ''}
+                                ${deliv > 0 && tot > 0 ? `<div class="ed-bar-track" style="height:4px; margin-top:3px;"><div class="ed-bar-fill" style="width:${pct}%; background:var(--ed-highlight);"></div></div>` : ''}
                             </div>
                         `;
                     }).join('')}
@@ -3667,61 +3760,801 @@ function renderDashHaulingPanel(payload) {
         `;
     }
 
-    // 4. Active Cargo Break-Even Holdings
-    const holdingsHtml = holdings.length > 0
-        ? `<div style="margin-bottom:7px; padding:6px 7px; background:rgba(0,209,255,0.06); border:1px solid rgba(0,209,255,0.28);">
-               <div style="font-size:9.5px; color:var(--ed-highlight); font-weight:bold; letter-spacing:0.8px; margin-bottom:4px;">ACTIVE CARGO BREAK-EVEN</div>
-               ${holdings.map(h => `
-                   <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
-                       <span style="color:#fff; font-weight:bold;">${dashEsc(h.name)} <span style="color:#8fa3bc; font-weight:normal;">×${h.count}T</span></span>
-                       <span style="color:var(--ed-orange); font-weight:bold;">${h.avgBuyPrice.toLocaleString()} CR/t <span style="color:#8fa3bc; font-weight:normal;">(${dashFmtCR(h.totalCost)})</span></span>
-                   </div>
-               `).join('')}
-           </div>`
-        : '';
-
-    // 5. Recent Market Transactions
+    // 5. Scrollable: Clean 1-Row Recent Transactions & Build Deliveries Table (with STATION column)
     const runs = (Array.isArray(t.recentRuns) ? t.recentRuns : [])
-        .filter(r => !base?.tradeResetAtMs || (r.tsMs && r.tsMs >= base.tradeResetAtMs))
-        .slice(0, 14);
+        .filter(r => !base.tradeResetAtMs || (r.tsMs && r.tsMs >= base.tradeResetAtMs))
+        .slice(0, 30);
 
     let runsHtml = '';
-    if (runs.length === 0 && deliveryMissions.length === 0 && holdings.length === 0) {
-        runsHtml = `<div style="padding:14px 8px; text-align:center; background:rgba(0,0,0,0.42); border:1px dashed var(--ed-border); color:#7789a0; font-size:11px; font-style:italic;">Buy or sell commodities at any station Market or accept Delivery missions to track live margins &amp; cargo capacity.</div>`;
+    if (runs.length === 0 && deliveryMissions.length === 0 && cargoRows.length === 0) {
+        runsHtml = `<div style="padding:16px 8px; text-align:center; background:rgba(0,0,0,0.42); border:1px dashed var(--ed-border); color:#8fa3bc; font-size:var(--ed-fs-table); font-style:italic;">Buy, sell, or deliver commodities to a Station Build to track revenue, profit margins &amp; cargo hold.</div>`;
     } else if (runs.length > 0) {
+        const txRowsHtml = runs.map(r => {
+            const isSellOrBuild = r.type === 'SELL' || r.type === 'BUILD';
+            const tagCol = r.type === 'BUILD' ? 'var(--ed-highlight)' : (r.type === 'SELL' ? 'var(--ed-green)' : 'var(--ed-orange)');
+            const signChar = isSellOrBuild ? '+' : '-';
+            const signBg = isSellOrBuild ? 'rgba(0,255,102,0.14)' : 'rgba(255,113,0,0.14)';
+            const signBorder = isSellOrBuild ? 'rgba(0,255,102,0.45)' : 'rgba(255,113,0,0.45)';
+            const signCol = isSellOrBuild ? 'var(--ed-green)' : 'var(--ed-orange)';
+
+            const pSign = r.profit > 0 ? '+' : (r.profit < 0 ? '-' : '');
+            const pCol = r.profit > 0 ? 'var(--ed-green)' : (r.profit < 0 ? 'var(--ed-red)' : '#9bb0c9');
+            const pctBit = (r.marginPct !== null && r.marginPct !== undefined)
+                ? ` (${Number(r.marginPct) > 0 ? '+' : ''}${Number(r.marginPct).toFixed(2)}%)`
+                : '';
+
+            const totalCell = isSellOrBuild
+                ? `<span style="color:#fff; font-weight:bold;">+${dashFmtCR(r.total)}</span>`
+                : `<span style="color:var(--ed-orange); font-weight:bold;">-${dashFmtCR(r.total)}</span>`;
+
+            const netRateCell = isSellOrBuild
+                ? (r.hasCostBasis
+                    ? `<span style="color:${pCol}; font-weight:bold;">${pSign}${dashFmtCR(Math.abs(r.profit))}${pctBit}</span>`
+                    : `<span style="color:#9bb0c9;">${Number(r.unitPrice || 0).toLocaleString()}/t</span>`)
+                : `<span style="color:#9bb0c9;">${Number(r.unitPrice || 0).toLocaleString()}/t</span>`;
+
+            const shortStn = trFmtShortStation(r.station);
+            const fullLoc = [r.station, r.system].filter(Boolean).join(' · ');
+
+            return `
+                <tr title="${dashEsc(`${r.type} ${r.name} ×${r.count}T @ ${fullLoc || 'Unknown'}`)}" style="background:rgba(0,0,0,0.36); border-bottom:1px solid rgba(255,255,255,0.06);">
+                    <td style="padding:5px 5px; border-left:3px solid ${tagCol}; white-space:nowrap;">
+                        <span style="display:inline-block; width:14px; text-align:center; font-weight:bold; color:${signCol}; background:${signBg}; border:1px solid ${signBorder}; border-radius:2px; margin-right:4px; font-size:10.5px;">${signChar}</span><span style="color:${tagCol}; font-weight:bold;">${r.type}</span>
+                    </td>
+                    <td style="padding:5px 5px; max-width:165px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${dashEsc(r.name)}">
+                        <b style="color:#fff;">${dashEsc(r.name)}</b> <span style="color:#9bb0c9;">×${r.count}T</span>
+                    </td>
+                    <td style="padding:5px 5px; color:#9bb0c9; max-width:125px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${dashEsc(fullLoc)}">${dashEsc(shortStn)}</td>
+                    <td style="padding:5px 5px; text-align:right; white-space:nowrap;">${totalCell}</td>
+                    <td style="padding:5px 6px; text-align:right; white-space:nowrap;">${netRateCell}</td>
+                </tr>
+            `;
+        }).join('');
+
         runsHtml = `
-            <div style="font-size:9.5px; color:#8fa3bc; font-weight:bold; letter-spacing:0.8px; margin-bottom:4px;">RECENT MARKET TRANSACTIONS</div>
-            <div style="display:flex; flex-direction:column; gap:4px;">
-                ${runs.map(r => {
-                    const isSell = r.type === 'SELL';
-                    const tagCol = isSell ? 'var(--ed-green)' : 'var(--ed-orange)';
-                    const pSign = r.profit > 0 ? '+' : (r.profit < 0 ? '-' : '');
-                    const pCol = r.profit > 0 ? 'var(--ed-green)' : (r.profit < 0 ? 'var(--ed-red)' : '#9bb0c9');
-                    const rightInfo = isSell
-                        ? `<span style="color:${pCol}; font-weight:bold;">${pSign}${dashFmtCR(Math.abs(r.profit))} CR <span style="color:#8fa3bc; font-weight:normal; font-size:9.5px;">(${r.profitPerTonne >= 0 ? '+' : ''}${dashFmtCR(r.profitPerTonne)}/t)</span></span>`
-                        : `<span style="color:var(--ed-orange); font-weight:bold;">-${dashFmtCR(r.total)} CR <span style="color:#8fa3bc; font-weight:normal; font-size:9.5px;">(${r.unitPrice.toLocaleString()}/t)</span></span>`;
-                    const locBit = [r.station, r.system].filter(Boolean).join(' · ');
-                    return `
-                        <div style="padding:5px 7px; background:rgba(0,0,0,0.46); border:1px solid rgba(140,172,208,0.20); border-left:3px solid ${tagCol};">
-                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:10.5px;">
-                                <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                                    <span style="color:${tagCol}; font-weight:bold; margin-right:4px;">${r.type}${r.isMinedSale ? ' · ORE' : ''}</span>
-                                    <span style="color:#fff; font-weight:bold;">${dashEsc(r.name)}</span>
-                                    <span style="color:#8fa3bc;">×${r.count}T</span>
-                                </span>
-                                <span style="flex-shrink:0;">${rightInfo}</span>
-                            </div>
-                            ${locBit ? `<div style="font-size:9.5px; color:#7789a0; margin-top:2px;">${dashEsc(locBit)}</div>` : ''}
-                        </div>
-                    `;
-                }).join('')}
+            <div style="font-size:11px; color:#ffffff; font-weight:bold; letter-spacing:0.8px; margin-bottom:5px;">RECENT TRANSACTIONS</div>
+            <table style="width:100%; border-collapse:collapse; font-family:monospace; font-size:var(--ed-fs-table);">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--ed-border); color:#9bb0c9; font-size:10.5px; text-align:left;">
+                        <th style="padding:3px 5px;">TYPE</th>
+                        <th style="padding:3px 5px;">COMMODITY</th>
+                        <th style="padding:3px 5px;">STATION</th>
+                        <th style="padding:3px 5px; text-align:right;">TOTAL</th>
+                        <th style="padding:3px 6px; text-align:right;">NET / RATE</th>
+                    </tr>
+                </thead>
+                <tbody>${txRowsHtml}</tbody>
+            </table>
+        `;
+    }
+
+    if (fixedTopEl) {
+        dashSetHtmlPreserveScroll(fixedTopEl, tradeKpiHtml + cargoGaugeHtml);
+        dashSetHtmlPreserveScroll(bodyEl, liveCargoHtml + delivHtml + runsHtml);
+    } else {
+        dashSetHtmlPreserveScroll(bodyEl, tradeKpiHtml + cargoGaugeHtml + liveCargoHtml + delivHtml + runsHtml);
+    }
+}
+window.renderDashHaulingPanel = renderDashHaulingPanel;
+
+// =========================================================================
+// CC-45B: DEDICATED TRADE ROUTE PLANNER (FROM / TO / LOOP / MOST PROFITABLE / RETURN MATCHER / BUILD SUPPLY)
+// =========================================================================
+const ED_TRADE_ROUTE_STORAGE_KEY = 'ed_trade_route_v1';
+
+function loadTradeRouteState() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(ED_TRADE_ROUTE_STORAGE_KEY));
+        if (raw && typeof raw === 'object' && Array.isArray(raw.stops) && raw.stops.length >= 2) {
+            return {
+                stops: raw.stops.map(s => ({
+                    system: String(s?.system || ''),
+                    station: String(s?.station || ''),
+                    marketId: String(s?.marketId || '')
+                })),
+                loop: raw.loop !== false,
+                legIndex: Math.max(0, Number(raw.legIndex || 0)),
+                selectedCommodity: String(raw.selectedCommodity || 'AUTO'),
+                lastAutoBestKey: String(raw.lastAutoBestKey || ''),
+                lastAutoBestName: String(raw.lastAutoBestName || '')
+            };
+        }
+    } catch (e) {}
+    return {
+        stops: [
+            { system: '', station: '', marketId: '' },
+            { system: '', station: '', marketId: '' }
+        ],
+        loop: true,
+        legIndex: 0,
+        selectedCommodity: 'AUTO',
+        lastAutoBestKey: '',
+        lastAutoBestName: ''
+    };
+}
+
+function saveTradeRouteState(st) {
+    window._edTradeRouteState = st;
+    try {
+        localStorage.setItem(ED_TRADE_ROUTE_STORAGE_KEY, JSON.stringify(st));
+    } catch (e) {}
+}
+
+function getTradeRouteState() {
+    if (!window._edTradeRouteState) {
+        window._edTradeRouteState = loadTradeRouteState();
+    }
+    return window._edTradeRouteState;
+}
+
+function trFmtAge(updatedMs) {
+    const ms = Number(updatedMs || 0);
+    if (!ms) return '';
+    const diffMin = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+    if (diffMin < 1) return 'live';
+    if (diffMin < 60) return diffMin + 'm ago';
+    const hrs = Math.floor(diffMin / 60);
+    if (hrs < 48) return hrs + 'h ago';
+    return Math.floor(hrs / 24) + 'd ago';
+}
+
+function trExtractSystemOnly(rawInput) {
+    const s = String(rawInput || '').trim();
+    if (!s) return '';
+    const parts = s.split(/\s*[·|]\s*/);
+    if (parts.length >= 2) return parts[parts.length - 1].trim();
+    return s;
+}
+
+function trResolveStopRecord(stop, routeCache) {
+    if (!stop || !routeCache) return null;
+    const markets = Array.isArray(routeCache.markets) ? routeCache.markets : [];
+    const depots = Array.isArray(routeCache.depots) ? routeCache.depots : [];
+    const all = [
+        ...markets.map(m => ({ ...m, kind: 'market' })),
+        ...depots.map(d => ({ ...d, kind: 'depot' }))
+    ];
+    if (stop.marketId) {
+        const byId = all.find(x => String(x.marketId) === String(stop.marketId));
+        if (byId) return byId;
+    }
+    const sysLow = String(stop.system || '').trim().toLowerCase();
+    const stnLow = String(stop.station || '').trim().toLowerCase();
+    if (!sysLow && !stnLow) return null;
+
+    if (stnLow && sysLow) {
+        const exact = all.find(x =>
+            String(x.stationName || '').toLowerCase() === stnLow &&
+            String(x.starSystem || '').toLowerCase() === sysLow
+        );
+        if (exact) return exact;
+    }
+    if (stnLow) {
+        const byStn = all.find(x => String(x.stationName || '').toLowerCase() === stnLow);
+        if (byStn) return byStn;
+    }
+    if (sysLow) {
+        const asStn = all.find(x => String(x.stationName || '').toLowerCase() === sysLow);
+        if (asStn) return asStn;
+        const inSys = all
+            .filter(x => String(x.starSystem || '').toLowerCase() === sysLow)
+            .sort((a, b) => Number(b.updatedMs || 0) - Number(a.updatedMs || 0));
+        if (inSys.length > 0) return inSys[0];
+    }
+    return null;
+}
+
+function trComputeLegCommodities(originRec, destRec, cargoCap) {
+    if (!originRec || !destRec) return [];
+    if (originRec.kind !== 'market') return [];
+    const effCap = Number(cargoCap || 0) > 0 ? Number(cargoCap) : 100;
+    const origItems = Array.isArray(originRec.items) ? originRec.items : [];
+    const results = [];
+
+    if (destRec.kind === 'depot') {
+        const resMap = new Map();
+        (Array.isArray(destRec.resources) ? destRec.resources : []).forEach(r => {
+            if (r && r[0]) resMap.set(r[0], { name: r[1], required: Number(r[2] || 0), provided: Number(r[3] || 0), remaining: Number(r[4] || 0), payment: Number(r[5] || 0) });
+        });
+        origItems.forEach(it => {
+            const [key, name, buyP, , stock] = it;
+            if (Number(buyP || 0) <= 0 || Number(stock || 0) <= 0) return;
+            const dr = resMap.get(key);
+            if (!dr || dr.remaining <= 0 || dr.payment <= 0) return;
+            const profitPerT = dr.payment - Number(buyP);
+            const profitPct = Number(((profitPerT / Number(buyP)) * 100).toFixed(2));
+            const loadable = Math.min(effCap, Number(stock), dr.remaining);
+            results.push({
+                key,
+                name: dr.name || name,
+                buyPrice: Number(buyP),
+                sellPrice: dr.payment,
+                stock: Number(stock),
+                demand: dr.remaining,
+                isDepot: true,
+                profitPerT,
+                profitPct,
+                loadable,
+                fullHoldProfit: Math.round(profitPerT * loadable)
+            });
+        });
+    } else {
+        const destMap = new Map();
+        (Array.isArray(destRec.items) ? destRec.items : []).forEach(it => {
+            if (it && it[0]) destMap.set(it[0], { name: it[1], buyPrice: Number(it[2] || 0), sellPrice: Number(it[3] || 0), stock: Number(it[4] || 0), demand: Number(it[5] || 0) });
+        });
+        origItems.forEach(it => {
+            const [key, name, buyP, , stock] = it;
+            if (Number(buyP || 0) <= 0 || Number(stock || 0) <= 0) return;
+            const di = destMap.get(key);
+            if (!di || di.sellPrice <= 0) return;
+            const profitPerT = di.sellPrice - Number(buyP);
+            const profitPct = Number(((profitPerT / Number(buyP)) * 100).toFixed(2));
+            const loadable = Math.min(effCap, Number(stock));
+            results.push({
+                key,
+                name: name || di.name,
+                buyPrice: Number(buyP),
+                sellPrice: di.sellPrice,
+                stock: Number(stock),
+                demand: di.demand,
+                isDepot: false,
+                profitPerT,
+                profitPct,
+                loadable,
+                fullHoldProfit: Math.round(profitPerT * loadable)
+            });
+        });
+    }
+
+    results.sort((a, b) => b.profitPerT - a.profitPerT || b.fullHoldProfit - a.fullHoldProfit || a.name.localeCompare(b.name));
+    return results;
+}
+
+function trGetActiveLegIndices(st, routeCache) {
+    const n = st.stops.length;
+    if (n < 2) return { fromIdx: 0, toIdx: 1 };
+    const cur = routeCache && routeCache.current;
+    if (cur && cur.isDocked && (cur.marketId || cur.stationName || cur.starSystem)) {
+        const matchIdx = st.stops.findIndex(s => {
+            if (cur.marketId && s.marketId && String(cur.marketId) === String(s.marketId)) return true;
+            if (cur.stationName && s.station && cur.stationName.toLowerCase() === s.station.toLowerCase()) return true;
+            if (cur.starSystem && !s.station && s.system && cur.starSystem.toLowerCase() === s.system.toLowerCase()) return true;
+            return false;
+        });
+        if (matchIdx >= 0) {
+            if (matchIdx < n - 1) return { fromIdx: matchIdx, toIdx: matchIdx + 1 };
+            if (st.loop) return { fromIdx: matchIdx, toIdx: 0 };
+        }
+    }
+    const safeFrom = Math.max(0, Math.min(n - 1, Number(st.legIndex || 0)));
+    const safeTo = (safeFrom + 1) < n ? (safeFrom + 1) : (st.loop ? 0 : Math.max(0, n - 1));
+    return { fromIdx: safeFrom, toIdx: safeTo };
+}
+
+function evaluateTradeRouteBetterMargin(payload) {
+    const j = (payload && payload.journal) || (typeof cachedJournalState !== 'undefined' ? cachedJournalState : {});
+    const t = j.trade || {};
+    const rc = t.routeCache;
+    if (!rc || !rc.current || !rc.current.isDocked || rc.current.source !== 'market') return null;
+
+    const st = getTradeRouteState();
+    const { fromIdx, toIdx } = trGetActiveLegIndices(st, rc);
+    const originRec = trResolveStopRecord(st.stops[fromIdx], rc);
+    const destRec = trResolveStopRecord(st.stops[toIdx], rc);
+    if (!originRec || !destRec) return null;
+    if (String(originRec.marketId) !== String(rc.current.marketId)) return null;
+
+    const cargoCap = Number(t.cargoCapacity || 0) || 100;
+    const ranked = trComputeLegCommodities(originRec, destRec, cargoCap);
+    if (ranked.length < 2) return null;
+
+    const minStock = Math.min(cargoCap, 50);
+    const viableBest = ranked.find(x => x.profitPerT > 0 && x.stock >= minStock);
+    if (!viableBest) return null;
+
+    const compareKey = st.selectedCommodity !== 'AUTO' ? st.selectedCommodity : st.lastAutoBestKey;
+    if (!compareKey || compareKey === viableBest.key) return null;
+
+    const curItem = ranked.find(x => x.key === compareKey);
+    const curProfitPerT = curItem ? curItem.profitPerT : 0;
+    const curName = curItem ? curItem.name : (st.lastAutoBestName || compareKey);
+    const deltaPerT = Math.round(viableBest.profitPerT - curProfitPerT);
+    if (deltaPerT < 100) return null;
+
+    return {
+        alertKey: `${originRec.marketId}|${destRec.marketId}|${viableBest.key}|${compareKey}`,
+        bestKey: viableBest.key,
+        bestName: viableBest.name,
+        bestProfitPerT: viableBest.profitPerT,
+        bestProfitPct: viableBest.profitPct,
+        bestFullProfit: viableBest.fullHoldProfit,
+        currentKey: compareKey,
+        currentName: curName,
+        deltaPerT
+    };
+}
+window.evaluateTradeRouteBetterMargin = evaluateTradeRouteBetterMargin;
+
+function trOnStopInputChange(idx, rawVal) {
+    const st = getTradeRouteState();
+    if (!st.stops[idx]) return;
+    const clean = String(rawVal || '').trim();
+    const parts = clean.split(/\s*[·|]\s*/);
+    if (parts.length >= 2) {
+        st.stops[idx] = { station: parts[0].trim(), system: parts[parts.length - 1].trim(), marketId: '' };
+    } else {
+        st.stops[idx] = { station: '', system: clean, marketId: '' };
+    }
+    const rc = (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload?.journal?.trade?.routeCache) || null;
+    const matched = trResolveStopRecord(st.stops[idx], rc);
+    if (matched) {
+        st.stops[idx].marketId = String(matched.marketId || '');
+        if (!st.stops[idx].station && matched.stationName) st.stops[idx].station = matched.stationName;
+        if (matched.starSystem) st.stops[idx].system = matched.starSystem;
+    }
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: false });
+    }
+}
+window.trOnStopInputChange = trOnStopInputChange;
+
+function trSetStopHere(idx) {
+    const j = (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload?.journal) || (typeof cachedJournalState !== 'undefined' ? cachedJournalState : {});
+    const sys = String(j.currentSystem || '').trim();
+    if (!sys || sys === 'UNKNOWN') return;
+    const st = getTradeRouteState();
+    if (!st.stops[idx]) return;
+    st.stops[idx] = {
+        system: sys,
+        station: j.isDocked ? String(j.currentStation || '') : '',
+        marketId: (j.isDocked && j.currentMarketId) ? String(j.currentMarketId) : ''
+    };
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: true });
+    }
+}
+window.trSetStopHere = trSetStopHere;
+
+function trToggleLoop(checked) {
+    const st = getTradeRouteState();
+    st.loop = !!checked;
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: true });
+    }
+}
+window.trToggleLoop = trToggleLoop;
+
+function trSwapStops() {
+    const st = getTradeRouteState();
+    if (st.stops.length === 2) {
+        const tmp = st.stops[0];
+        st.stops[0] = st.stops[1];
+        st.stops[1] = tmp;
+        st.legIndex = 0;
+    } else if (st.stops.length > 2) {
+        st.legIndex = (Number(st.legIndex || 0) + 1) % st.stops.length;
+    }
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: true });
+    }
+}
+window.trSwapStops = trSwapStops;
+
+function trAddStop() {
+    const st = getTradeRouteState();
+    if (st.stops.length >= 6) return;
+    st.stops.push({ system: '', station: '', marketId: '' });
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: true });
+    }
+}
+window.trAddStop = trAddStop;
+
+function trRemoveStop(idx) {
+    const st = getTradeRouteState();
+    if (st.stops.length <= 2) return;
+    st.stops.splice(idx, 1);
+    if (st.legIndex >= st.stops.length) st.legIndex = 0;
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: true });
+    }
+}
+window.trRemoveStop = trRemoveStop;
+
+function trToggleCommodityDropdown(ev) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    window._trDropdownOpen = !window._trDropdownOpen;
+    const menu = document.getElementById('trCommodityDropdownMenu');
+    if (menu) {
+        menu.style.display = window._trDropdownOpen ? 'block' : 'none';
+    } else if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: false });
+    }
+}
+window.trToggleCommodityDropdown = trToggleCommodityDropdown;
+
+if (!window._edTrDropdownDocBound) {
+    window._edTrDropdownDocBound = true;
+    document.addEventListener('click', (e) => {
+        if (!window._trDropdownOpen) return;
+        const wrap = document.getElementById('trCommodityDropdownWrap');
+        if (wrap && wrap.contains(e.target)) return;
+        window._trDropdownOpen = false;
+        const menu = document.getElementById('trCommodityDropdownMenu');
+        if (menu) menu.style.display = 'none';
+    });
+}
+
+function trSelectCommodity(val) {
+    window._trDropdownOpen = false;
+    const st = getTradeRouteState();
+    st.selectedCommodity = String(val || 'AUTO');
+    if (st.selectedCommodity !== 'AUTO') {
+        st.lastAutoBestKey = st.selectedCommodity;
+    }
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: false });
+    }
+}
+window.trSelectCommodity = trSelectCommodity;
+
+function trSetDepotRoute(encMarketId, encStation, encSystem, encKey) {
+    const j = (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload?.journal) || {};
+    const st = getTradeRouteState();
+    const mId = decodeURIComponent(encMarketId || '');
+    const stn = decodeURIComponent(encStation || '');
+    const sys = decodeURIComponent(encSystem || '');
+    const cKey = decodeURIComponent(encKey || '');
+    st.stops = [
+        {
+            system: String(j.currentSystem || ''),
+            station: j.isDocked ? String(j.currentStation || '') : '',
+            marketId: (j.isDocked && j.currentMarketId) ? String(j.currentMarketId) : ''
+        },
+        {
+            system: String(sys),
+            station: String(stn),
+            marketId: String(mId)
+        }
+    ];
+    st.loop = true;
+    st.legIndex = 0;
+    st.selectedCommodity = cKey ? String(cKey) : 'AUTO';
+    saveTradeRouteState(st);
+    if (typeof latestTelemetryPayload !== 'undefined' && latestTelemetryPayload) {
+        renderDashTradeRoutePanel(latestTelemetryPayload, { rebuildStops: true });
+    }
+}
+window.trSetDepotRoute = trSetDepotRoute;
+
+function renderDashTradeRoutePanel(payload, opts = {}) {
+    if (!dashWidgetsState.panelTradeRoute) return;
+    const controlsEl = document.getElementById('tradeRouteControlsSlot');
+    const liveEl = document.getElementById('tradeRouteLiveBody');
+    if (!controlsEl || !liveEl) return;
+
+    const j = (payload && payload.journal) || (typeof cachedJournalState !== 'undefined' ? cachedJournalState : {});
+    const t = j.trade || {};
+    const rc = t.routeCache || { current: {}, markets: [], depots: [], buildSupplyMatches: [] };
+    const st = getTradeRouteState();
+    const { fromIdx, toIdx } = trGetActiveLegIndices(st, rc);
+    const cargoCap = Number(t.cargoCapacity || j.latestLoadout?.CargoCapacity || 0);
+
+    let dlEl = document.getElementById('tradeRouteStationsDatalist');
+    if (dlEl) {
+        const dlOpts = [];
+        const seen = new Set();
+        (rc.markets || []).forEach(m => {
+            const lbl = m.stationName && m.starSystem ? `${m.stationName} · ${m.starSystem}` : (m.starSystem || m.stationName);
+            if (lbl && !seen.has(lbl)) { seen.add(lbl); dlOpts.push(`<option value="${dashEsc(lbl)}"></option>`); }
+        });
+        (rc.depots || []).forEach(d => {
+            const lbl = d.stationName && d.starSystem ? `${d.stationName} · ${d.starSystem}` : (d.starSystem || d.stationName);
+            if (lbl && !seen.has(lbl)) { seen.add(lbl); dlOpts.push(`<option value="${dashEsc(lbl)}"></option>`); }
+        });
+        const dlHtml = dlOpts.join('');
+        if (dlEl.dataset.lastHtml !== dlHtml) {
+            dlEl.innerHTML = dlHtml;
+            dlEl.dataset.lastHtml = dlHtml;
+        }
+    }
+
+    const activeEl = document.activeElement;
+    const userTypingInStops = !!(activeEl && controlsEl.contains(activeEl) && activeEl.tagName === 'INPUT');
+    const controlsSig = `${st.stops.length}|${st.loop ? 1 : 0}|${fromIdx}|${toIdx}|${st.stops.map(s => `${s.system}~${s.station}`).join(';')}`;
+
+    if (opts.rebuildStops || (!userTypingInStops && controlsEl.dataset.sig !== controlsSig)) {
+        const stopRowsHtml = st.stops.map((s, idx) => {
+            const isNextDest = idx === toIdx;
+            const isFrom = idx === fromIdx;
+            const lbl = st.stops.length === 2 ? (idx === 0 ? 'FROM' : 'TO') : `STOP ${idx + 1}`;
+            const dispVal = s.station && s.system ? `${s.station} · ${s.system}` : (s.system || s.station || '');
+            const copySys = s.system || trExtractSystemOnly(dispVal);
+            const encCopy = encodeURIComponent(copySys).replace(/'/g, '%27');
+            const lblCol = isNextDest ? 'var(--ed-green)' : (isFrom ? 'var(--ed-highlight)' : '#9bb0c9');
+
+            return `
+                <div style="display:flex; align-items:center; gap:5px;">
+                    <span style="min-width:50px; font-size:11px; font-weight:bold; color:${lblCol}; letter-spacing:0.6px; flex-shrink:0;" title="${isNextDest ? 'Next destination to jump to' : ''}">${lbl}${isNextDest ? ' ▶' : ''}</span>
+                    <input type="text" list="tradeRouteStationsDatalist" value="${dashEsc(dispVal)}" placeholder="System or Station..." onchange="trOnStopInputChange(${idx}, this.value)" style="flex:1; min-width:0; padding:4px 7px; font-size:var(--ed-fs-table); font-family:monospace; background:rgba(5,10,18,0.88); border:1px solid ${isNextDest ? 'rgba(0,255,102,0.55)' : 'var(--ed-border)'}; color:#fff;">
+                    <button type="button" class="btn btn-outline btn-small" style="padding:3px 7px; font-size:10.5px; flex-shrink:0;" onclick="trSetStopHere(${idx})" title="Fill with current system &amp; docked station">HERE</button>
+                    <button type="button" class="btn ${isNextDest && copySys ? '' : 'btn-outline'} btn-small" style="padding:3px 8px; font-size:10.5px; flex-shrink:0;" ${!copySys ? 'disabled' : ''} onclick="dashCopyText('${encCopy}', this)" title="Copy star system: ${dashEsc(copySys)}">COPY</button>
+                    ${st.stops.length > 2 ? `<button type="button" class="btn btn-danger btn-small" style="padding:3px 6px; font-size:10.5px; flex-shrink:0;" onclick="trRemoveStop(${idx})" title="Remove stop">✕</button>` : ''}
+                </div>
+            `;
+        }).join('');
+
+        controlsEl.innerHTML = `
+            <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:7px;">
+                ${stopRowsHtml}
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding-bottom:7px; margin-bottom:7px; border-bottom:1px dashed var(--ed-border); font-size:var(--ed-fs-table);">
+                <label style="display:inline-flex; align-items:center; gap:6px; color:#dce6f2; cursor:pointer; user-select:none;" title="Auto-flip FROM/TO on dock and compute Return-Cargo (A <-> B)">
+                    <input type="checkbox" ${st.loop ? 'checked' : ''} onchange="trToggleLoop(this.checked)" style="accent-color:var(--ed-highlight); cursor:pointer;">
+                    <span style="font-weight:bold; color:${st.loop ? 'var(--ed-highlight)' : '#9bb0c9'};">LOOP (A ⇄ B)</span>
+                </label>
+                <div style="display:flex; gap:5px;">
+                    <button type="button" class="btn btn-outline btn-small" style="padding:2px 8px; font-size:10.5px;" onclick="trSwapStops()" title="Swap FROM / TO or advance active leg">⇄ SWAP</button>
+                    ${st.stops.length < 6 ? `<button type="button" class="btn btn-outline btn-small" style="padding:2px 8px; font-size:10.5px;" onclick="trAddStop()" title="Add another waypoint system">+ STOP</button>` : ''}
+                </div>
+            </div>
+        `;
+        controlsEl.dataset.sig = controlsSig;
+    }
+
+    const originStop = st.stops[fromIdx] || { system: '', station: '' };
+    const destStop = st.stops[toIdx] || { system: '', station: '' };
+    const originRec = trResolveStopRecord(originStop, rc);
+    const destRec = trResolveStopRecord(destStop, rc);
+    const ranked = trComputeLegCommodities(originRec, destRec, cargoCap);
+
+    if (st.selectedCommodity === 'AUTO' && ranked.length > 0 && ranked[0].profitPerT > 0) {
+        if (!st.lastAutoBestKey) {
+            st.lastAutoBestKey = ranked[0].key;
+            st.lastAutoBestName = ranked[0].name;
+            saveTradeRouteState(st);
+        }
+    }
+
+    const bm = evaluateTradeRouteBetterMargin(payload);
+    let betterBannerHtml = '';
+    if (bm) {
+        const encKey = dashEsc(bm.bestKey);
+        betterBannerHtml = `
+            <div style="padding:7px 9px; margin-bottom:8px; background:rgba(0,255,102,0.12); border:1px solid var(--ed-green); border-left:3px solid var(--ed-green); font-size:var(--ed-fs-table);">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                    <span style="color:var(--ed-green); font-weight:bold;">★ BETTER MARGIN: ${dashEsc(bm.bestName)}</span>
+                    <button type="button" class="btn btn-small" style="padding:2px 8px; font-size:10.5px;" onclick="trSelectCommodity('${encKey}')">SWITCH</button>
+                </div>
+                <div style="color:#dce6f2; font-size:11px; margin-top:3px;">
+                    <b>+${bm.deltaPerT.toLocaleString()} CR/t</b> more than ${dashEsc(bm.currentName)} (${bm.bestProfitPerT >= 0 ? '+' : ''}${bm.bestProfitPerT.toLocaleString()}/t · +${bm.bestProfitPct.toFixed(2)}%${bm.bestFullProfit > 0 ? ` · Load +${dashFmtCR(bm.bestFullProfit)}` : ''})
+                </div>
             </div>
         `;
     }
 
-    dashSetHtmlPreserveScroll(bodyEl, tradeKpiHtml + cargoGaugeHtml + delivHtml + holdingsHtml + runsHtml);
+    // 2. Active Leg Advisor with Aligned Table Dropdown
+    let legHtml = '';
+    const hasBothInputs = !!(originStop.system || originStop.station) && !!(destStop.system || destStop.station);
+    if (hasBothInputs) {
+        const origStatus = originRec
+            ? `<span style="color:var(--ed-green); font-weight:bold;">✓ ${dashEsc(originRec.stationName)}</span> <span style="color:#8fa3bc;">(${trFmtAge(originRec.updatedMs)})</span>`
+            : `<span style="color:var(--ed-warning);">○ Open Market at ${dashEsc(originStop.station || originStop.system)}</span>`;
+        const destStatus = destRec
+            ? `<span style="color:${destRec.kind === 'depot' ? 'var(--ed-highlight)' : 'var(--ed-green)'}; font-weight:bold;">✓ ${dashEsc(destRec.stationName)}${destRec.kind === 'depot' ? ' [BUILD]' : ''}</span> <span style="color:#8fa3bc;">(${trFmtAge(destRec.updatedMs)})</span>`
+            : `<span style="color:var(--ed-warning);">○ Open Market/Depot at ${dashEsc(destStop.station || destStop.system)}</span>`;
+
+        let advisorBody = '';
+        if (originRec && destRec && ranked.length > 0) {
+            const topBest = ranked[0];
+            const effSel = st.selectedCommodity === 'AUTO'
+                ? topBest
+                : (ranked.find(r => r.key === st.selectedCommodity) || topBest);
+            const isAuto = st.selectedCommodity === 'AUTO';
+            const pCol = effSel.profitPerT > 0 ? 'var(--ed-green)' : (effSel.profitPerT < 0 ? 'var(--ed-red)' : '#dce6f2');
+            const pSign = effSel.profitPerT > 0 ? '+' : '';
+            const pctSign = effSel.profitPct > 0 ? '+' : '';
+
+            const dropRowsHtml = [
+                `<tr onclick="trSelectCommodity('AUTO')" style="cursor:pointer; background:${isAuto ? 'rgba(0,209,255,0.18)' : 'rgba(0,209,255,0.06)'}; border-bottom:1px solid var(--ed-border);">
+                    <td style="padding:5px 7px; color:var(--ed-highlight); font-weight:bold; white-space:nowrap;">★ AUTO (${dashEsc(topBest.name)})</td>
+                    <td style="padding:5px 7px; text-align:right; color:${topBest.profitPerT >= 0 ? 'var(--ed-green)' : 'var(--ed-red)'}; font-weight:bold; white-space:nowrap;">${topBest.profitPerT >= 0 ? '+' : ''}${topBest.profitPerT.toLocaleString()}</td>
+                    <td style="padding:5px 7px; text-align:right; color:${topBest.profitPct >= 0 ? 'var(--ed-green)' : 'var(--ed-red)'}; white-space:nowrap;">${topBest.profitPct >= 0 ? '+' : ''}${topBest.profitPct.toFixed(2)}%</td>
+                    <td style="padding:5px 7px; text-align:right; color:#fff; font-weight:bold; white-space:nowrap;">${topBest.fullHoldProfit >= 0 ? '+' : '-'}${dashFmtCR(Math.abs(topBest.fullHoldProfit))}</td>
+                </tr>`,
+                ...ranked.map((r, rIdx) => {
+                    const isSel = !isAuto && st.selectedCommodity === r.key;
+                    const cCol = r.profitPerT > 0 ? 'var(--ed-green)' : (r.profitPerT < 0 ? 'var(--ed-red)' : '#b7c4d4');
+                    const sgn = r.profitPerT >= 0 ? '+' : '';
+                    const ps = r.profitPct >= 0 ? '+' : '';
+                    const rowBg = isSel ? 'rgba(0,209,255,0.18)' : (rIdx % 2 === 0 ? 'rgba(0,0,0,0.42)' : 'rgba(255,255,255,0.025)');
+                    return `
+                        <tr onclick="trSelectCommodity('${dashEsc(r.key)}')" style="cursor:pointer; background:${rowBg}; border-bottom:1px solid rgba(255,255,255,0.05);">
+                            <td style="padding:5px 7px; color:#fff; font-weight:${isSel ? 'bold' : 'normal'}; max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${dashEsc(r.name)}">${dashEsc(r.name)}</td>
+                            <td style="padding:5px 7px; text-align:right; color:${cCol}; font-weight:bold; white-space:nowrap;">${sgn}${r.profitPerT.toLocaleString()}</td>
+                            <td style="padding:5px 7px; text-align:right; color:${cCol}; white-space:nowrap;">${ps}${r.profitPct.toFixed(2)}%</td>
+                            <td style="padding:5px 7px; text-align:right; color:#dce6f2; font-weight:bold; white-space:nowrap;">${r.fullHoldProfit >= 0 ? '+' : '-'}${dashFmtCR(Math.abs(r.fullHoldProfit))}</td>
+                        </tr>
+                    `;
+                })
+            ].join('');
+
+            advisorBody = `
+                <div id="trCommodityDropdownWrap" style="position:relative; margin-top:7px;">
+                    <button type="button" onclick="trToggleCommodityDropdown(event)" style="width:100%; display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 9px; font-family:monospace; font-size:var(--ed-fs-table); background:rgba(5,10,18,0.92); border:1px solid var(--ed-highlight); color:#fff; cursor:pointer; text-align:left;">
+                        <span style="font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${isAuto ? '★ AUTO · ' : ''}${dashEsc(effSel.name)}</span>
+                        <span style="display:inline-flex; align-items:center; gap:8px; flex-shrink:0;">
+                            <span style="color:${pCol}; font-weight:bold;">${pSign}${effSel.profitPerT.toLocaleString()}/t (${pctSign}${effSel.profitPct.toFixed(2)}%)</span>
+                            <span style="color:var(--ed-highlight);">▾</span>
+                        </span>
+                    </button>
+                    <div id="trCommodityDropdownMenu" style="display:${window._trDropdownOpen ? 'block' : 'none'}; margin-top:3px; max-height:230px; overflow-y:auto; background:#070d16; border:1px solid var(--ed-highlight); box-shadow:0 8px 22px rgba(0,0,0,0.75);">
+                        <table style="width:100%; border-collapse:collapse; font-family:monospace; font-size:var(--ed-fs-table);">
+                            <thead style="position:sticky; top:0; background:#0c1624; z-index:2;">
+                                <tr style="border-bottom:1px solid var(--ed-highlight); color:#ffffff; font-size:10.5px; text-align:left;">
+                                    <th style="padding:5px 7px;">COMMODITY</th>
+                                    <th style="padding:5px 7px; text-align:right;">PROFIT/T</th>
+                                    <th style="padding:5px 7px; text-align:right;">%</th>
+                                    <th style="padding:5px 7px; text-align:right;">LOAD</th>
+                                </tr>
+                            </thead>
+                            <tbody>${dropRowsHtml}</tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div style="margin-top:6px; padding:6px 8px; background:rgba(0,0,0,0.46); border:1px solid rgba(140,172,208,0.22); border-left:3px solid ${pCol}; font-size:var(--ed-fs-table);">
+                    <div style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:6px; margin-bottom:4px;">
+                        <div>
+                            <div style="font-size:10px; color:#9bb0c9;">BUY → ${effSel.isDepot ? 'PAY' : 'SELL'}</div>
+                            <div style="color:#fff; font-weight:bold;">${effSel.buyPrice.toLocaleString()} → ${effSel.sellPrice.toLocaleString()}</div>
+                        </div>
+                        <div style="text-align:center;">
+                            <div style="font-size:10px; color:#9bb0c9;">MARGIN</div>
+                            <div style="color:${pCol}; font-weight:bold;">${pSign}${effSel.profitPerT.toLocaleString()}/t (${pctSign}${effSel.profitPct.toFixed(2)}%)</div>
+                        </div>
+                        <div style="text-align:right;">
+                            <div style="font-size:10px; color:#9bb0c9;">LOAD (${effSel.loadable}T)</div>
+                            <div style="color:${pCol}; font-weight:bold;">${effSel.fullHoldProfit >= 0 ? '+' : '-'}${dashFmtCR(Math.abs(effSel.fullHoldProfit))}</div>
+                        </div>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; font-size:11px; color:#9bb0c9; padding-top:4px; border-top:1px dashed rgba(255,255,255,0.08);">
+                        <span>Stock: <b style="color:#dce6f2;">${effSel.stock.toLocaleString()} T</b></span>
+                        <span>${effSel.isDepot ? 'Build Needs' : 'Demand'}: <b style="color:var(--ed-highlight);">${effSel.demand.toLocaleString()} T</b></span>
+                    </div>
+                </div>
+            `;
+        } else if (originRec && originRec.kind === 'depot') {
+            advisorBody = `<div style="margin-top:6px; font-size:var(--ed-fs-table); color:#9bb0c9; font-style:italic;">Construction depots accept deliveries only — fly to ${dashEsc(destStop.station || destStop.system)} to load cargo.</div>`;
+        } else if (originRec && destRec && ranked.length === 0) {
+            advisorBody = `<div style="margin-top:6px; font-size:var(--ed-fs-table); color:#9bb0c9; font-style:italic;">No matching stocked commodities found between these two locations.</div>`;
+        } else {
+            advisorBody = `<div style="margin-top:6px; font-size:11px; color:#9bb0c9;">Visit both stations &amp; open the Commodities Market once to unlock live Most-Profitable rankings.</div>`;
+        }
+
+        legHtml = `
+            <div style="margin-bottom:8px; padding:7px 9px; background:rgba(0,209,255,0.05); border:1px solid rgba(0,209,255,0.28);">
+                <div style="font-size:11px; color:#ffffff; font-weight:bold; letter-spacing:0.8px; margin-bottom:4px;">ACTIVE LEG ADVISOR</div>
+                <div style="font-size:11.5px; line-height:1.45;">
+                    <div><span style="color:#9bb0c9;">SRC:</span> ${origStatus}</div>
+                    <div><span style="color:#9bb0c9;">DST:</span> ${destStatus}</div>
+                </div>
+                ${advisorBody}
+            </div>
+        `;
+    }
+
+    // 3. Automatic Return-Cargo Matcher (A <-> B) as Aligned Table
+    let returnHtml = '';
+    if (st.loop && originRec && destRec && destRec.kind === 'market' && originRec.kind === 'market') {
+        const retRanked = trComputeLegCommodities(destRec, originRec, cargoCap)
+            .filter(r => r.profitPerT > 0)
+            .slice(0, 3);
+        if (retRanked.length > 0) {
+            returnHtml = `
+                <div style="margin-bottom:8px; padding:7px 9px; background:rgba(0,255,102,0.05); border:1px solid rgba(0,255,102,0.32);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; margin-bottom:5px;">
+                        <span style="color:var(--ed-green); font-weight:bold; letter-spacing:0.8px;">RETURN-CARGO (TOP ${retRanked.length})</span>
+                        <span style="color:#9bb0c9; font-size:10.5px;">${dashEsc(trFmtShortStation(destRec.stationName))} → ${dashEsc(trFmtShortStation(originRec.stationName))}</span>
+                    </div>
+                    <table style="width:100%; border-collapse:collapse; font-family:monospace; font-size:var(--ed-fs-table);">
+                        <thead>
+                            <tr style="border-bottom:1px solid rgba(0,255,102,0.28); color:#9bb0c9; font-size:10px; text-align:left;">
+                                <th style="padding:3px 5px;">COMMODITY</th>
+                                <th style="padding:3px 5px; text-align:right;">PROFIT/T</th>
+                                <th style="padding:3px 5px; text-align:right;">%</th>
+                                <th style="padding:3px 5px; text-align:right;">LOAD</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${retRanked.map((r, i) => `
+                                <tr style="border-bottom:1px solid rgba(255,255,255,0.05);">
+                                    <td style="padding:4px 5px; color:#fff; font-weight:bold; max-width:170px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${i + 1}. ${dashEsc(r.name)}</td>
+                                    <td style="padding:4px 5px; text-align:right; color:var(--ed-green); font-weight:bold; white-space:nowrap;">+${r.profitPerT.toLocaleString()}</td>
+                                    <td style="padding:4px 5px; text-align:right; color:var(--ed-green); white-space:nowrap;">+${r.profitPct.toFixed(2)}%</td>
+                                    <td style="padding:4px 5px; text-align:right; color:#fff; font-weight:bold; white-space:nowrap;">+${dashFmtCR(r.fullHoldProfit)}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+    }
+
+    // 4. Live Market-Highlight for Active Construction Depots as Aligned Table
+    let buildSupplyHtml = '';
+    const supplyGroups = Array.isArray(rc.buildSupplyMatches) ? rc.buildSupplyMatches : [];
+    if (supplyGroups.length > 0) {
+        buildSupplyHtml = supplyGroups.slice(0, 2).map(grp => {
+            const pctDone = Math.round(Number(grp.depotProgress || 0) * 100);
+            const encMId = encodeURIComponent(grp.depotMarketId || '').replace(/'/g, '%27');
+            const encStn = encodeURIComponent(grp.depotStation || '').replace(/'/g, '%27');
+            const encSys = encodeURIComponent(grp.depotSystem || '').replace(/'/g, '%27');
+            return `
+                <div style="margin-bottom:8px; padding:7px 9px; background:rgba(0,209,255,0.08); border:1px solid rgba(0,209,255,0.45); border-left:3px solid var(--ed-highlight);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px;">
+                        <div style="min-width:0;">
+                            <div style="font-size:10.5px; color:var(--ed-highlight); font-weight:bold; letter-spacing:0.7px;">CONSTRUCTION SUPPLY HERE (${grp.totalMatchedTypes})</div>
+                            <div style="font-size:var(--ed-fs-table); color:#fff; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dashEsc(trFmtShortStation(grp.depotStation))} · ${dashEsc(grp.depotSystem)} (${pctDone}%)</div>
+                        </div>
+                        <button type="button" class="btn btn-outline btn-small" style="padding:2px 8px; font-size:10px; flex-shrink:0;" onclick="trSetDepotRoute('${encMId}','${encStn}','${encSys}','')" title="Set FROM = here, TO = this construction site">SET ROUTE</button>
+                    </div>
+                    <table style="width:100%; border-collapse:collapse; font-family:monospace; font-size:var(--ed-fs-table);">
+                        <thead>
+                            <tr style="border-bottom:1px solid rgba(0,209,255,0.32); color:#9bb0c9; font-size:10px; text-align:left;">
+                                <th style="padding:3px 5px;">COMMODITY</th>
+                                <th style="padding:3px 5px; text-align:right;">NEED</th>
+                                <th style="padding:3px 5px; text-align:right;">PROFIT/T</th>
+                                <th style="padding:3px 5px; text-align:right;">LOAD</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${grp.matches.slice(0, 6).map(m => {
+                                const pCol = m.profitPerTonne > 0 ? 'var(--ed-green)' : (m.profitPerTonne < 0 ? 'var(--ed-red)' : '#b7c4d4');
+                                const pSgn = m.profitPerTonne > 0 ? '+' : '';
+                                return `
+                                    <tr style="border-bottom:1px solid rgba(255,255,255,0.06);">
+                                        <td style="padding:4px 5px; color:#fff; font-weight:bold; max-width:155px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${dashEsc(m.name)} (Stock: ${m.stock.toLocaleString()} T)">${dashEsc(m.name)}</td>
+                                        <td style="padding:4px 5px; text-align:right; color:var(--ed-highlight); white-space:nowrap;">${m.remaining.toLocaleString()}T</td>
+                                        <td style="padding:4px 5px; text-align:right; color:${pCol}; font-weight:bold; white-space:nowrap;">${pSgn}${m.profitPerTonne.toLocaleString()}</td>
+                                        <td style="padding:4px 5px; text-align:right; color:${pCol}; font-weight:bold; white-space:nowrap;">${m.fullHoldProfit >= 0 ? '+' : '-'}${dashFmtCR(Math.abs(m.fullHoldProfit))}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }).join('');
+    }
+
+    let emptyHint = '';
+    if (!hasBothInputs && !buildSupplyHtml) {
+        const cachedCnt = (rc.markets || []).length + (rc.depots || []).length;
+        emptyHint = `
+            <div style="padding:14px 10px; text-align:center; background:rgba(0,0,0,0.42); border:1px dashed var(--ed-border); color:#9bb0c9; font-size:var(--ed-fs-table); line-height:1.5;">
+                Enter <b style="color:#fff;">FROM</b> &amp; <b style="color:#fff;">TO</b> (or click <b style="color:var(--ed-highlight);">HERE</b>) for 1-click Copy, Most-Profitable table &amp; Return-Cargo matching.<br>
+                <span style="color:#8fa3bc; font-size:11px;">Cached locally: ${(rc.markets || []).length} station market${(rc.markets || []).length === 1 ? '' : 's'} · ${(rc.depots || []).length} construction depot${(rc.depots || []).length === 1 ? '' : 's'}${cachedCnt === 0 ? ' (open any Market in-game to start caching)' : ''}.</span>
+            </div>
+        `;
+    }
+
+    const nextLiveHtml = betterBannerHtml + buildSupplyHtml + legHtml + returnHtml + emptyHint;
+    if (!window._trDropdownOpen) {
+        dashSetHtmlPreserveScroll(liveEl, nextLiveHtml);
+    }
 }
-window.renderDashHaulingPanel = renderDashHaulingPanel;
+window.renderDashTradeRoutePanel = renderDashTradeRoutePanel;
+
 
 
 // =========================================================================
@@ -4411,23 +5244,11 @@ function updateDashboardMiniWidgets(payload) {
     }
     renderDashMiningPanel(payload);
     renderDashHaulingPanel(payload);
+    renderDashTradeRoutePanel(payload);
     renderDashMissionsPanel(payload);
     renderDashPassengersPanel(payload);
 
-    // 4. SESSION LEDGER MINI
-    if (dashWidgetsState.panelMiniSession) {
-        const law = j.law || {};
-        const merits = j.ppMerits ?? (typeof profile !== 'undefined' ? profile.ppMerits : 0) ?? 0;
 
-        const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
-        setEl('miniSessBounties', `${dashFmtCR(law.sessionBounties || 0)} CR`);
-        setEl('miniSessBonds', `${dashFmtCR(law.sessionBonds || 0)} CR`);
-        setEl('miniSessCarto', `${dashFmtCR(totals.unsoldCarto || 0)} CR`);
-        setEl('miniSessExo', `${dashFmtCR(totals.unsoldExoEffective || 0)} CR`);
-        setEl('miniSessMerits', Number(merits).toLocaleString());
-        setEl('miniSessUnsoldSys', `${Number(totals.unsoldSystems || 0).toLocaleString()} SYS`);
-        setEl('miniSessSoldCarto', `${dashFmtCR(totals.soldCarto || 0)} CR`);
-    }
 }
 
 if (typeof window.updateExplorerLiveUI === 'function' && !window._edMiniWidgetsHooked) {
@@ -4819,18 +5640,30 @@ function showView(view, btn) {
                     <div class="panel-resize-handle"></div>
                 </div>
 
-                <!-- EXTRA WINDOW 9C: DEDICATED HAULING & TRADE (CC-23) -->
+                <!-- EXTRA WINDOW 9C: DEDICATED TRADE LEDGER (CC-23 / CC-45) -->
                 <div class="hud-panel card layout-panel" id="panelHauling" style="padding:14px;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:7px; flex-shrink:0; flex-wrap:wrap;">
-                        <h3 class="hud-title layout-drag-handle" style="margin:0;">HAULING &amp; TRADE</h3>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-shrink:0; flex-wrap:wrap;">
+                        <h3 class="hud-title layout-drag-handle" style="margin:0;">TRADE LEDGER</h3>
                         <div style="display:flex; gap:5px; align-items:center;">
-                            <span id="haulingHoldBadge" class="ed-badge info">HOLD: 0 T</span>
-                            <span id="haulingStatusBadge" class="ed-badge info">STANDBY</span>
-                            <button type="button" class="btn btn-outline btn-small" style="padding:2px 6px; font-size:9.5px;" onclick="resetDashHaulingRun()" title="Reset Trade profit run counter to zero">↺ NEW RUN</button>
+                            <button type="button" class="btn btn-outline btn-small" style="padding:2px 8px; font-size:10.5px;" onclick="resetDashHaulingRun()" title="Clear transaction history and reset Trade Ledger counters">✕ CLEAR HISTORY</button>
                         </div>
                     </div>
+                    <div id="dashHaulingFixedTop" style="flex-shrink:0; font-family:monospace;"></div>
                     <div id="dashHaulingBody" style="flex:1; min-height:0; overflow-y:auto; font-family:monospace; padding-right:4px;">
-                        <div style="color:#7789a0; text-align:center; padding:18px 8px; font-style:italic; font-size:11px;">Trade at a Commodities Market or accept Delivery missions to track live margins &amp; cargo hold.</div>
+                        <div style="color:#7789a0; text-align:center; padding:18px 8px; font-style:italic; font-size:var(--ed-fs-table);">Trade at a Commodities Market or deliver to a Station Build to track revenue &amp; profit.</div>
+                    </div>
+                    <div class="panel-resize-handle"></div>
+                </div>
+
+                <!-- EXTRA WINDOW 9D: TRADE ROUTE PLANNER (CC-45B) -->
+                <div class="hud-panel card layout-panel" id="panelTradeRoute" style="padding:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:7px; flex-shrink:0;">
+                        <h3 class="hud-title layout-drag-handle" style="margin:0;">TRADE ROUTE</h3>
+                    </div>
+                    <datalist id="tradeRouteStationsDatalist"></datalist>
+                    <div id="tradeRouteControlsSlot" style="flex-shrink:0; font-family:monospace;"></div>
+                    <div id="tradeRouteLiveBody" style="flex:1; min-height:0; overflow-y:auto; font-family:monospace; padding-right:4px;">
+                        <div style="color:#7789a0; text-align:center; padding:16px 8px; font-style:italic; font-size:11px;">Enter FROM &amp; TO systems to activate Trade Route advisor.</div>
                     </div>
                     <div class="panel-resize-handle"></div>
                 </div>
@@ -4866,37 +5699,6 @@ function showView(view, btn) {
                     <div class="panel-resize-handle"></div>
                 </div>
 
-                <!-- EXTRA MINI-WINDOW 11: SESSION LEDGER MINI -->
-                <div class="hud-panel card layout-panel" id="panelMiniSession" style="padding:14px;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-shrink:0;">
-                        <h3 class="hud-title layout-drag-handle" style="margin:0;">SESSION LEDGER</h3>
-                    </div>
-                    <div class="mini-kpi-row">
-                        <div class="mini-kpi-box">
-                            <div class="mini-kpi-label">BOUNTIES</div>
-                            <div id="miniSessBounties" class="mini-kpi-val" style="color:var(--ed-green);">0 CR</div>
-                        </div>
-                        <div class="mini-kpi-box">
-                            <div class="mini-kpi-label">COMBAT BONDS</div>
-                            <div id="miniSessBonds" class="mini-kpi-val" style="color:var(--ed-orange);">0 CR</div>
-                        </div>
-                    </div>
-                    <div class="mini-kpi-row">
-                        <div class="mini-kpi-box">
-                            <div class="mini-kpi-label">UNSOLD CARTO</div>
-                            <div id="miniSessCarto" class="mini-kpi-val" style="color:var(--ed-highlight);">0 CR</div>
-                        </div>
-                        <div class="mini-kpi-box">
-                            <div class="mini-kpi-label">UNSOLD EXOBIO</div>
-                            <div id="miniSessExo" class="mini-kpi-val" style="color:var(--ed-green);">0 CR</div>
-                        </div>
-                    </div>
-                    <div style="display:flex; justify-content:space-between; font-family:monospace; font-size:11.5px; padding:6px 8px; background:rgba(0,0,0,0.45); border:1px solid var(--ed-border); margin-top:auto;">
-                        <span style="color:#9bb0c9;">ON BOARD: <b id="miniSessUnsoldSys" style="color:var(--ed-warning);">0 SYS</b></span>
-                        <span style="color:#9bb0c9;">TOTAL MERITS: <b id="miniSessMerits" style="color:#fff;">0</b></span>
-                    </div>
-                    <div class="panel-resize-handle"></div>
-                </div>
 
                 <!-- EXTRA MINI-WINDOW 12: DEDICATED EXOBIOLOGY (BIO-RADAR + SMART ACCORDIONS) -->
                 <div class="hud-panel card layout-panel" id="panelExobio" style="padding:12px;">
